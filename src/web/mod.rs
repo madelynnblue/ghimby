@@ -435,7 +435,12 @@ fn item_rows(items: &[(&Item, Decision)], limit: usize, now: i64, local: &Local)
                         @for t in &d.tags { span.tag { (t) } }
                         @if !d.errors.is_empty() { span.tag.bad title=(d.errors.join("\n")) { "rule error" } }
                     }
-                    td.nowrap.muted { (str_field(it, "author")) }
+                    td.nowrap.muted {
+                        @match (it.get("repo"), str_field(it, "author")) {
+                            (Value::Str(r), a) if !a.is_empty() => a href=(pr::author_prs(r, a)) target="_blank" { (a) },
+                            (_, a) => (a),
+                        }
+                    }
                     (size_cell(it))
                     td.nowrap.muted title=(format!("GitHub reason: {}", str_field(it, "reason"))) { (d.rule) }
                     td.nowrap.muted data-v=(updated(it)) { a href=(format!("/item/{}", it.id)) title="Why?" { (ago(now - updated(it))) } }

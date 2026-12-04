@@ -19,6 +19,11 @@ pub fn href(repo: &str, number: i64) -> String {
     format!("/pr/{repo}/{number}")
 }
 
+/// GitHub's list of `login`'s open PRs in `repo`.
+pub fn author_prs(repo: &str, login: &str) -> String {
+    format!("https://github.com/{repo}/pulls?q=is%3Apr+is%3Aopen+author%3A{login}")
+}
+
 pub async fn show(State(app): S, Path((owner, repo, number)): Path<(String, String, i64)>) -> Response {
     let repo = format!("{owner}/{repo}");
     let (p, err) = app.pr_page(&repo, number, false).await;
@@ -126,7 +131,7 @@ fn render(app: &crate::app::App, repo: &str, number: i64, p: Option<PrPage>, err
                 span.tag class=(state_class(&p.state)) { (p.state) }
                 @if p.draft { span.tag { "draft" } }
                 @if let Some(it) = item { (review_badge(it)) }
-                b { (p.author) } " wants to merge " code { (p.head) } " into " code { (p.base) }
+                b { a href=(author_prs(repo, &p.author)) target="_blank" { (p.author) } } " wants to merge " code { (p.head) } " into " code { (p.base) }
                 " · opened " (ago(now - p.created)) " ago · "
                 span.good { "+" (p.additions) } " " span.bad { "−" (p.deletions) }
                 " in " (p.files.len()) " files"
