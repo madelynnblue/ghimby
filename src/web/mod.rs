@@ -116,7 +116,10 @@ document.addEventListener("submit", e => {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed, valid_repo};
+    use std::collections::HashMap;
+
+    use super::{Local, allowed, open_cell, tag_class, valid_repo};
+    use crate::store::Checkout;
 
     #[test]
     fn host_and_origin() {
@@ -139,6 +142,29 @@ mod tests {
         assert!(!valid_repo("a", ".git"));
         assert!(!valid_repo("a", "x/y"));
         assert!(!valid_repo("", "x"));
+    }
+
+    #[test]
+    fn one_class_attribute() {
+        let c = |status: &str| Checkout {
+            repo: "o/r".into(),
+            number: 1,
+            clone: String::new(),
+            path: "/p".into(),
+            branch: String::new(),
+            head_oid: String::new(),
+            status: status.into(),
+            closed_seen_at: None,
+            updated_at: 0,
+        };
+        let cell = |status: &str| {
+            let local = Local { checkouts: HashMap::from([("o/r#1".into(), c(status))]), running: HashMap::new(), claude: HashMap::new() };
+            open_cell("o/r#1", "/x", &local).into_string()
+        };
+        assert!(cell("error: boom").contains(r#"<div class="muted small bad" title="/p">error: boom</div>"#));
+        assert!(cell("not updated: dirty").contains(r#"<div class="muted small" title="/p">"#));
+        assert_eq!(tag_class("failed"), "tag bad");
+        assert_eq!(tag_class("running"), "tag");
     }
 }
 
@@ -196,7 +222,7 @@ fn claude_section(app: &App, now: i64) -> Markup {
                     tr {
                         td { a href=(s.link()) { (s.title) } }
                         td.nowrap.muted title=(s.cwd) { (s.project()) }
-                        td { @if !s.status.is_empty() { span.tag class=[status_class(&s.status)] { (s.status.replace('_', " ")) } } (s.detail) }
+                        td { @if !s.status.is_empty() { span class=(tag_class(&s.status)) { (s.status.replace('_', " ")) } } (s.detail) }
                         td.nowrap.muted { (ago(now - s.finished_at / 1000)) }
                         td {
                             form method="post" action="/claude/dismiss" style="display:inline" {
@@ -209,6 +235,14 @@ fn claude_section(app: &App, now: i64) -> Markup {
                 }
             }
         }
+    }
+}
+
+/// One class attribute: maud emits `span.tag class=[..]` as two, and browsers drop the second.
+fn tag_class(status: &str) -> String {
+    match status_class(status) {
+        Some(c) => format!("tag {c}"),
+        None => "tag".into(),
     }
 }
 
@@ -236,7 +270,7 @@ fn open_cell(k: &str, action: &str, local: &Local) -> Markup {
             div.muted { (msg) "…" }
         } @else if let Some(c) = checkout.filter(|c| !matches!(c.status.as_str(), "" | "created" | "updated" | "up to date")) {
             // Only problems are worth showing; a successful Open speaks for itself.
-            div.muted.small title=(c.path) class=[c.status.starts_with("error").then_some("bad")] { (c.status) }
+            div.muted.small.bad[c.status.starts_with("error")] title=(c.path) { (c.status) }
         }
     }
 }
