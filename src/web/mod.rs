@@ -47,6 +47,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/pr/{owner}/{repo}/{number}", get(pr::show))
         .route("/pr/{owner}/{repo}/{number}/refresh", post(pr::refresh))
         .route("/pr/{owner}/{repo}/{number}/approve", post(pr::approve))
+        .route("/pr/{owner}/{repo}/{number}/open", post(pr::open))
         .route("/js/{name}", get(js))
         .layer(middleware::from_fn_with_state(port, guard))
         .with_state(app)
@@ -115,7 +116,7 @@ document.addEventListener("submit", e => {
 
 #[cfg(test)]
 mod tests {
-    use super::allowed;
+    use super::{allowed, valid_repo};
 
     #[test]
     fn host_and_origin() {
@@ -128,6 +129,16 @@ mod tests {
         assert!(!allowed(false, "127.0.0.1:7878", "", 7880));
         assert!(!allowed(true, "127.0.0.1:7880", "http://evil.com", 7880));
         assert!(!allowed(true, "127.0.0.1:7880", "null", 7880));
+    }
+
+    #[test]
+    fn repo_names() {
+        assert!(valid_repo("temporalio", "saas-temporal"));
+        assert!(valid_repo("a_b", "x.y"));
+        assert!(!valid_repo("..", "x"));
+        assert!(!valid_repo("a", ".git"));
+        assert!(!valid_repo("a", "x/y"));
+        assert!(!valid_repo("", "x"));
     }
 }
 
@@ -211,12 +222,17 @@ fn status_class(status: &str) -> Option<&'static str> {
 
 fn local_cell(it: &Item, local: &Local) -> Markup {
     let Some(k) = crate::prpage::item_key(it) else { return html! {} };
-    let checkout = local.checkouts.get(&k);
+    open_cell(&k, &format!("/item/{}/open", it.id), local)
+}
+
+/// The Open button, posting to `action`, with the checkout's progress or problem for key `k`.
+fn open_cell(k: &str, action: &str, local: &Local) -> Markup {
+    let checkout = local.checkouts.get(k);
     html! {
-        form method="post" action=(format!("/item/{}/open", it.id)) style="display:inline" {
+        form method="post" action=(action) style="display:inline" {
             button title="Check out in a worktree and open the editor" { "Open" }
         }
-        @if let Some(msg) = local.running.get(&k) {
+        @if let Some(msg) = local.running.get(k) {
             div.muted { (msg) "…" }
         } @else if let Some(c) = checkout.filter(|c| !matches!(c.status.as_str(), "" | "created" | "updated" | "up to date")) {
             // Only problems are worth showing; a successful Open speaks for itself.
@@ -1035,11 +1051,22 @@ async fn open_item(State(app): S, Path(id): Path<String>) -> Response {
     let (Value::Str(repo), Value::Int(number)) = (it.get("repo").clone(), it.get("number").clone()) else {
         return (axum::http::StatusCode::BAD_REQUEST, "not a pull request").into_response();
     };
+    start_open(&app, repo, number);
+    Redirect::to("/").into_response()
+}
+
+/// Checks out `repo`#`number` in a worktree and opens the editor, in the background.
+fn start_open(app: &Arc<App>, repo: String, number: i64) {
     // Show progress right away, before the task gets scheduled.
     app.checkouts.running.lock().unwrap().insert(key(&repo, number), "starting".into());
-    let app2 = app.clone();
-    tokio::spawn(async move { app2.checkouts.open(&app2.store, &repo, number).await });
-    Redirect::to("/").into_response()
+    let app = app.clone();
+    tokio::spawn(async move { app.checkouts.open(&app.store, &repo, number).await });
+}
+
+/// GitHub owner and repo names; anything else could escape clone_path.
+fn valid_repo(owner: &str, name: &str) -> bool {
+    let ok = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    ok(owner) && ok(name)
 }
 
 #[derive(Deserialize)]

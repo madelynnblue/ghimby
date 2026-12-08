@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Markup, PreEscaped, html};
 
-use super::{Local, S, ago, ignore_button, local_cell, page, review_badge};
+use super::{Local, S, ago, ignore_button, local_cell, open_cell, page, review_badge, start_open, valid_repo};
 use crate::prpage::{self, PrPage, Thread, parse_patch, thread_anchor};
 use crate::item::Value;
 use crate::store::now;
@@ -37,6 +37,17 @@ pub async fn refresh(State(app): S, Path((owner, repo, number)): Path<(String, S
         None => Redirect::to(&href(&repo, number)).into_response(),
         Some(e) => render(&app, &repo, number, p, Some(e)).into_response(),
     }
+}
+
+/// Opens any PR by repo and number, including ones that aren't in the inbox.
+pub async fn open(State(app): S, Path((owner, repo, number)): Path<(String, String, i64)>) -> Response {
+    if !valid_repo(&owner, &repo) || number <= 0 {
+        return (axum::http::StatusCode::BAD_REQUEST, "bad repo or PR number").into_response();
+    }
+    let repo = format!("{owner}/{repo}");
+    let back = href(&repo, number);
+    start_open(&app, repo, number);
+    Redirect::to(&back).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -108,6 +119,8 @@ fn render(app: &crate::app::App, repo: &str, number: i64, p: Option<PrPage>, err
             @if let Some(it) = item {
                 " " (ignore_button(it, &href(repo, number)))
                 div style="display:inline-block; margin-left:12px" { (local_cell(it, &local)) }
+            } @else {
+                div style="display:inline-block; margin-left:12px" { (open_cell(&key, &format!("{}/open", href(repo, number)), &local)) }
             }
             @if let Some(e) = &err { div.bad { "Fetching from GitHub failed: " (e) } }
         }
