@@ -1312,7 +1312,8 @@ async fn settings_save(State(app): S, Form(fields): Form<Vec<(String, String)>>)
     if clear {
         let _ = app.store.set_setting("github_token", "");
     }
-    app.rescan_claude().await;
+    app.refresh_claude();
+    app.rex_kick.notify_one();
     app.kick.notify_one();
     Redirect::to("/settings").into_response()
 }

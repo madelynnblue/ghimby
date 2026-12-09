@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -61,8 +61,24 @@ pub struct App {
     pub synced_at: AtomicI64,
     /// Open Claude sessions, re-read every few seconds while an inbox tab is visible.
     pub claude: RwLock<Arc<Vec<crate::claude::Session>>>,
-    pub claude_error: Mutex<String>,
+    /// The latest from the Rex watcher.
+    pub rex: RwLock<RexState>,
+    /// Restarts the Rex watcher, as after a settings change.
+    pub rex_kick: Notify,
 }
+
+/// Claude panes in Rex, as the watcher last saw them.
+#[derive(Default)]
+pub struct RexState {
+    pub sessions: Vec<crate::claude::Session>,
+    /// The watcher is connected; false while Rex isn't running or isn't a source.
+    pub ok: bool,
+    /// Why the watcher failed, when Rex was chosen explicitly.
+    pub error: String,
+}
+
+/// How often to reread every Rex pane, in case an event was missed.
+const REX_RESYNC: Duration = Duration::from_secs(300);
 
 /// Without a visible inbox tab, sync only this often, so auto-update and checkout cleanup still run.
 const IDLE_SECS: i64 = 86400;
@@ -317,62 +333,87 @@ impl App {
         crate::rex::cli(&self.store.setting("rex_path").unwrap_or_default())
     }
 
-    /// Re-reads Claude sessions from the sources `claude_source` names, bumping the change counter
-    /// if they differ.
-    pub async fn rescan_claude(&self) {
-        let (desktop, rex, named) = self.claude_sources();
+    /// Merges the desktop app's sessions, read now, with the latest Rex panes, bumping the change
+    /// counter if they differ.
+    pub fn refresh_claude(&self) {
+        let (desktop, rex, _) = self.claude_sources();
         let mut sessions = vec![];
-        let mut complete = true;
         if desktop && let Some(dir) = self.claude_dir() {
             sessions.extend(crate::claude::scan(&dir));
         }
-        let mut error = String::new();
+        let rex_ok = !rex || self.rex.read().unwrap().ok;
         if rex {
-            let result = match self.rex_cli() {
-                Some(cli) => crate::rex::scan(&cli).await,
-                None => Err(anyhow::anyhow!("rex not found; set rex_path")),
-            };
-            match result {
-                Ok(s) => sessions.extend(s),
-                Err(e) => {
-                    complete = false;
-                    // With auto, an installed Rex that isn't running is normal.
-                    if named {
-                        error = format!("{e:#}");
-                    }
-                }
-            }
+            sessions.extend(self.rex.read().unwrap().sessions.iter().cloned());
         }
         sessions.sort_by_key(|s| std::cmp::Reverse(s.finished_at));
         crate::claude::apply_dismissed(&mut sessions, &self.store.claude_dismissed().unwrap_or_default());
         // An empty or failed scan may be transient; keep dismissals until sessions show up.
-        if complete && !sessions.is_empty() {
+        if rex_ok && !sessions.is_empty() {
             let open: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
             if let Err(e) = self.store.prune_claude_dismissed(&open) {
                 tracing::warn!("pruning Claude dismissals: {e:#}");
             }
         }
-        let changed = {
-            let mut cur = self.claude.write().unwrap();
-            let changed = **cur != sessions;
-            if changed {
-                *cur = Arc::new(sessions);
-            }
-            changed
-        };
-        let mut err = self.claude_error.lock().unwrap();
-        if changed || *err != error {
-            if *err != error && !error.is_empty() {
-                tracing::warn!("listing Claude sessions in Rex: {error}");
-            }
-            *err = error;
+        let mut cur = self.claude.write().unwrap();
+        if **cur != sessions {
+            *cur = Arc::new(sessions);
             self.changes.bump();
         }
     }
 
-    /// Why the last Rex scan failed, or empty.
+    /// Records what the Rex watcher last saw, or why it failed.
+    fn set_rex(&self, state: RexState) {
+        let shown_changed = {
+            let mut cur = self.rex.write().unwrap();
+            let changed = cur.error != state.error;
+            if changed && !state.error.is_empty() {
+                tracing::warn!("listing Claude sessions in Rex: {}", state.error);
+            }
+            *cur = state;
+            changed
+        };
+        if shown_changed {
+            self.changes.bump();
+        }
+        self.refresh_claude();
+    }
+
+    /// Follows Rex's events while Rex is a Claude source, reconnecting with backoff when Rex isn't
+    /// running. `rex_kick` restarts it after a settings change.
+    pub async fn rex_loop(self: Arc<Self>) {
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let (_, rex, named) = self.claude_sources();
+            let Some(cli) = self.rex_cli().filter(|_| rex) else {
+                self.set_rex(RexState::default());
+                tokio::select! {
+                    _ = self.rex_kick.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                }
+                continue;
+            };
+            let started = tokio::time::Instant::now();
+            let app = self.clone();
+            let publish = move |sessions| app.set_rex(RexState { sessions, ok: true, error: String::new() });
+            let err = tokio::select! {
+                r = crate::rex::watch(&cli, REX_RESYNC, publish) => r.err().unwrap_or_else(|| anyhow::anyhow!("stopped")),
+                _ = self.rex_kick.notified() => continue,
+            };
+            // With auto, an installed Rex that isn't running is normal.
+            let error = if named { format!("{err:#}") } else { String::new() };
+            tracing::debug!("Rex watcher: {err:#}");
+            self.set_rex(RexState { sessions: vec![], ok: false, error });
+            backoff = if started.elapsed() > Duration::from_secs(60) { Duration::from_secs(1) } else { (backoff * 2).min(Duration::from_secs(60)) };
+            tokio::select! {
+                _ = self.rex_kick.notified() => {}
+                _ = tokio::time::sleep(backoff) => {}
+            }
+        }
+    }
+
+    /// Why the Rex watcher last failed, or empty.
     pub fn claude_error(&self) -> String {
-        self.claude_error.lock().unwrap().clone()
+        self.rex.read().unwrap().error.clone()
     }
 
     /// Hides a session until its next turn ends, without waiting for a rescan.
@@ -388,11 +429,12 @@ impl App {
         Ok(())
     }
 
-    /// Polls while an inbox tab is visible: the desktop files are small and Rex answers locally.
+    /// Re-reads the desktop app's files every few seconds while an inbox tab is visible; Rex
+    /// panes arrive through `rex_loop` instead.
     pub async fn claude_loop(self: Arc<Self>) {
         let mut viewers = self.viewers.subscribe();
         loop {
-            self.rescan_claude().await;
+            self.refresh_claude();
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 _ = viewers.changed() => {}

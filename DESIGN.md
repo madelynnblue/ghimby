@@ -256,7 +256,13 @@ that isn't running is normal.
 
 **Rex.** Claude Code reports its state to Rex (OSC 7501) and a resume command (OSC 7577). ghimby
 lists every terminal pane through the `rex` CLI (`rex_path`, else `rex` on PATH, else the copy in
-the Rex app) and keeps those whose `program_status` comes from `claude-code`:
+the Rex app) and keeps those whose `program_status` comes from `claude-code`. It then follows
+`rex events --all --json` instead of polling: `program_status_changed` and `title_changed` update a
+pane in place, `program_status_removed` (Claude exited) and `block_closed` drop it, and a new
+Claude pane or a `program_resume_changed` (whose payload leaves out the command) is read with
+`rex block call`. Session-level events, a reconnect, and a timer every 5 minutes reread every pane
+in case an event was missed. When Rex isn't running the watcher retries with backoff up to a
+minute, and a settings save restarts it.
 
 - The id is the Claude session id from the resume command (`claude --resume <id>`), else the block
   id; the title is the pane's title; the cwd is the resume record's, else the foreground process's.
@@ -296,8 +302,11 @@ so unparseable records are skipped. Titles link to `claude://claude.ai/epitaxy/<
 - **Dismiss** on a row hides it until the session finishes another turn or needs you again. ghimby
   stores the dismissed turn's end in `claude_dismissed(id, finished_at)` and drops the row once the
   session closes. It can't clear the desktop app's own sidebar dot.
-- Sessions are re-read every 5 seconds while an inbox tab is visible, bumping the change counter
-  when the list differs. A failed Rex scan shows its error above the section and keeps dismissals.
+- Desktop records are re-read every 5 seconds while an inbox tab is visible; Rex panes arrive as
+  events. Either bumps the change counter when the list differs. A failed Rex watcher shows its
+  error above the section and keeps dismissals.
+- A working session's progress message isn't kept, and Claude's spinner glyph is stripped from
+  titles, so a busy session doesn't redraw the inbox on every step.
 
 ## Not in v1
 

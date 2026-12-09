@@ -54,11 +54,13 @@ async fn main() -> Result<()> {
         viewers: tokio::sync::watch::channel(0).0,
         synced_at: Default::default(),
         claude: Default::default(),
-        claude_error: Default::default(),
+        rex: Default::default(),
+        rex_kick: Default::default(),
     });
     app.rebuild_items()?;
     tokio::spawn(app.clone().sync_loop());
     tokio::spawn(app.clone().claude_loop());
+    tokio::spawn(app.clone().rex_loop());
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("listening on http://{}", args.listen);
     axum::serve(listener, web::router(app, addr.port())).await?;

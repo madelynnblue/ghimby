@@ -1,8 +1,13 @@
 //! Claude Code sessions running in Rex terminal panes, found through the `rex` CLI. Claude reports
-//! its state to Rex (OSC 7501) and a resume command (OSC 7577), which name the session.
+//! its state to Rex (OSC 7501) and a resume command (OSC 7577), which name the session. `watch`
+//! follows Rex's event stream rather than polling every pane.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -75,7 +80,7 @@ struct Statuses {
     records: Vec<Status>,
 }
 
-#[derive(Deserialize, Default, Clone)]
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 struct Status {
     id: Option<String>,
@@ -92,7 +97,7 @@ struct Resumes {
     records: Vec<Resume>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 struct Resume {
     program: String,
@@ -119,43 +124,214 @@ struct Title {
     title: String,
 }
 
-/// Every pane whose program reports itself as claude-code. Errs only when Rex can't be reached.
-pub async fn scan(rex: &Path) -> Result<Vec<Session>> {
-    let list: SessionList = call(rex, &["ls", "--json"]).await?;
-    let panes = futures::future::join_all(list.sessions.iter().map(|s| session_panes(rex, &s.session_id))).await;
-    let mut out: Vec<Session> = panes.into_iter().flatten().collect();
-    out.sort_by_key(|s| std::cmp::Reverse(s.finished_at));
-    Ok(out)
+/// What Rex has said about one Claude pane; events update it piece by piece.
+#[derive(Clone)]
+struct Raw {
+    pane: Pane,
+    status: Status,
+    title: String,
+    resumes: Vec<Resume>,
+    /// The foreground process's cwd, for when there's no resume record yet.
+    cwd: String,
 }
 
-async fn session_panes(rex: &Path, session: &str) -> Vec<Session> {
+impl Raw {
+    fn session(&self) -> Session {
+        let mut s = session_from(self.pane.clone(), self.status.clone(), self.title.clone(), self.resumes.clone());
+        if s.cwd.is_empty() {
+            s.cwd = self.cwd.clone();
+        }
+        s
+    }
+}
+
+fn sessions(panes: &HashMap<String, Raw>) -> Vec<Session> {
+    let mut out: Vec<Session> = panes.values().map(Raw::session).collect();
+    out.sort_by(|a, b| b.finished_at.cmp(&a.finished_at).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
+/// Every pane whose program reports itself as claude-code, keyed by block. Errs only when Rex
+/// can't be reached.
+async fn scan(rex: &Path) -> Result<HashMap<String, Raw>> {
+    let list: SessionList = call(rex, &["ls", "--json"]).await?;
+    let panes = futures::future::join_all(list.sessions.iter().map(|s| session_panes(rex, &s.session_id))).await;
+    Ok(panes.into_iter().flatten().map(|r| (r.pane.block.clone(), r)).collect())
+}
+
+async fn session_panes(rex: &Path, session: &str) -> Vec<Raw> {
     let Ok(list) = call::<BlockList>(rex, &["block", "ls", "-s", session, "--json"]).await else { return vec![] };
     let found = futures::future::join_all(
-        list.blocks.iter().filter(|b| b.creator_name.contains("terminal")).map(|b| pane(rex, session, &b.block_id)),
+        list.blocks.iter().filter(|b| b.creator_name.contains("terminal")).map(|b| pane(rex, session, &b.block_id, None)),
     )
     .await;
     found.into_iter().flatten().collect()
 }
 
-async fn pane(rex: &Path, session: &str, block: &str) -> Option<Session> {
-    let base = ["block", "call", "-s", session, "-b", block];
-    let with = |m: &'static str| [&base[..], &[m]].concat();
-    let status: Statuses = call(rex, &with("program_status")).await.ok()?;
-    let status = claude_status(&status.records)?;
-    let (title_args, resume_args) = (with("title"), with("program_resume_records"));
+fn block_args<'a>(session: &'a str, block: &'a str, method: &'a str) -> [&'a str; 7] {
+    ["block", "call", "-s", session, "-b", block, method]
+}
+
+/// Reads a pane, or None if it isn't running Claude. `status` skips asking for it again.
+async fn pane(rex: &Path, session: &str, block: &str, status: Option<Status>) -> Option<Raw> {
+    let status = match status {
+        Some(s) => s,
+        None => claude_status(&call::<Statuses>(rex, &block_args(session, block, "program_status")).await.ok()?.records)?,
+    };
+    let (title_args, resume_args) = (block_args(session, block, "title"), block_args(session, block, "program_resume_records"));
     let (title, resumes) = futures::join!(call::<Title>(rex, &title_args), call::<Resumes>(rex, &resume_args));
-    let mut s = session_from(
-        Pane { session: session.to_string(), block: block.to_string() },
+    let mut raw = Raw {
+        pane: Pane { session: session.to_string(), block: block.to_string() },
         status,
-        title.unwrap_or_default().title,
-        resumes.unwrap_or_default().records,
-    );
-    if s.cwd.is_empty()
-        && let Ok(p) = call::<Process>(rex, &with("process")).await
+        title: title.unwrap_or_default().title,
+        resumes: resumes.unwrap_or_default().records,
+        cwd: String::new(),
+    };
+    if raw.session().cwd.is_empty()
+        && let Ok(p) = call::<Process>(rex, &block_args(session, block, "process")).await
     {
-        s.cwd = p.foreground.map(|f| f.cwd).unwrap_or_default();
+        raw.cwd = p.foreground.map(|f| f.cwd).unwrap_or_default();
     }
-    Some(s)
+    Some(raw)
+}
+
+/// What one line of `rex events --all --json` means for the Claude panes.
+#[derive(Debug, PartialEq)]
+enum Update {
+    /// A pane's root status changed; None when it's no longer Claude's.
+    Status { session: String, block: String, status: Option<Box<Status>> },
+    Gone { block: String },
+    Title { block: String, title: String },
+    /// The resume record changed; the event leaves out the command, so it's read again.
+    Resume { session: String, block: String },
+    /// Something that may add or remove panes wholesale, such as a session ending.
+    Resync,
+    Nothing,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Event {
+    #[serde(rename = "type")]
+    kind: String,
+    payload: serde_json::Value,
+}
+
+fn parse_event(line: &str) -> Update {
+    let Ok(ev) = serde_json::from_str::<Event>(line) else { return Update::Nothing };
+    let str_at = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    match ev.kind.as_str() {
+        "session_event" => {}
+        k if k.starts_with("client_") => return Update::Nothing,
+        _ => return Update::Resync,
+    }
+    let session = str_at(&ev.payload, "session_id");
+    let inner = ev.payload.get("event").cloned().unwrap_or_default();
+    let p = inner.get("payload").cloned().unwrap_or_default();
+    let block = str_at(&p, "block_id");
+    match inner.get("type").and_then(|t| t.as_str()).unwrap_or_default() {
+        "block_closed" => Update::Gone { block },
+        "block_event" => {
+            let data = p.get("payload").cloned().unwrap_or_default();
+            match p.get("name").and_then(|n| n.as_str()).unwrap_or_default() {
+                // Only the root record (id "") is Claude's own status.
+                "program_status_changed" if str_at(&data, "id").is_empty() => {
+                    let record = serde_json::from_value::<Status>(data.get("record").cloned().unwrap_or_default()).ok();
+                    let status = record.and_then(|r| claude_status(&[r])).map(Box::new);
+                    Update::Status { session, block, status }
+                }
+                "program_status_removed" => {
+                    let root = data.get("ids").and_then(|i| i.as_array()).is_some_and(|ids| ids.iter().any(|i| i.as_str() == Some("")));
+                    if root { Update::Gone { block } } else { Update::Nothing }
+                }
+                "title_changed" => Update::Title { block, title: str_at(&data, "title") },
+                "program_resume_changed" => Update::Resume { session, block },
+                _ => Update::Nothing,
+            }
+        }
+        _ => Update::Nothing,
+    }
+}
+
+/// Applies an update, reading from Rex only what the event leaves out. Says whether anything changed.
+async fn apply(rex: &Path, panes: &mut HashMap<String, Raw>, u: Update) -> Result<bool> {
+    Ok(match u {
+        Update::Nothing => false,
+        Update::Resync => {
+            *panes = scan(rex).await?;
+            true
+        }
+        Update::Gone { block } | Update::Status { block, status: None, .. } => panes.remove(&block).is_some(),
+        Update::Status { session, block, status: Some(status) } => match panes.get_mut(&block) {
+            Some(raw) => {
+                raw.status = *status;
+                true
+            }
+            None => match pane(rex, &session, &block, Some(*status)).await {
+                Some(raw) => panes.insert(block, raw).is_none(),
+                None => false,
+            },
+        },
+        Update::Title { block, title } => match panes.get_mut(&block) {
+            Some(raw) if raw.title != title => {
+                raw.title = title;
+                true
+            }
+            _ => false,
+        },
+        Update::Resume { session, block } => match panes.get_mut(&block) {
+            Some(raw) => {
+                let r = call::<Resumes>(rex, &block_args(&session, &block, "program_resume_records")).await;
+                raw.resumes = r.unwrap_or_default().records;
+                true
+            }
+            None => false,
+        },
+    })
+}
+
+/// Follows Rex's events, calling `publish` with every pane running Claude whenever that changes,
+/// and rereads every pane every `resync` in case an event was missed. Returns only on failure,
+/// such as Rex not running or quitting.
+pub async fn watch(rex: &Path, resync: Duration, mut publish: impl FnMut(Vec<Session>)) -> Result<()> {
+    let mut child = tokio::process::Command::new(rex)
+        .args(["--autostart=false", "events", "--all", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("running {}", rex.display()))?;
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?).lines();
+    // Subscribed first, so nothing between the scan and the first event is lost.
+    let mut panes = scan(rex).await?;
+    let mut last = sessions(&panes);
+    publish(last.clone());
+    let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + resync, resync);
+    loop {
+        let changed = tokio::select! {
+            line = lines.next_line() => {
+                let Some(line) = line? else {
+                    let mut err = String::new();
+                    if let Some(mut e) = child.stderr.take() {
+                        let _ = e.read_to_string(&mut err).await;
+                    }
+                    bail!("rex events ended: {}", err.trim());
+                };
+                apply(rex, &mut panes, parse_event(&line)).await?
+            }
+            _ = timer.tick() => {
+                panes = scan(rex).await?;
+                true
+            }
+        };
+        if changed {
+            let now = sessions(&panes);
+            if now != last {
+                publish(now.clone());
+                last = now;
+            }
+        }
+    }
 }
 
 /// The root record Claude reports, if the pane runs Claude.
@@ -175,10 +351,17 @@ fn session_from(pane: Pane, s: Status, title: String, resumes: Vec<Resume>) -> S
         "done" | "blocked" | "error" => updated,
         _ => 0,
     };
-    let detail = [s.kind.clone(), s.msg.clone()].into_iter().flatten().filter(|d| !d.is_empty()).collect::<Vec<_>>().join(": ");
+    // Only shown once it waits on you, so mid-turn progress doesn't churn the inbox.
+    let detail = if finished_at > 0 {
+        [s.kind.clone(), s.msg.clone()].into_iter().flatten().filter(|d| !d.is_empty()).collect::<Vec<_>>().join(": ")
+    } else {
+        String::new()
+    };
+    // Claude prefixes a spinner glyph while it works.
+    let title = title.trim_start_matches(|c: char| !c.is_ascii() && !c.is_alphanumeric()).trim();
     Session {
         id: claude_id.unwrap_or_else(|| pane.block.clone()),
-        title: if title.is_empty() || title == "Claude Code" { "(untitled)".into() } else { title },
+        title: if title.is_empty() || title == "Claude Code" { "(untitled)".into() } else { title.to_string() },
         cwd: resume.map(|r| r.cwd.clone()).unwrap_or_default(),
         finished_at,
         unseen: finished_at > 0,
@@ -307,6 +490,51 @@ mod tests {
         assert_eq!(got, "o/r#7 at /w/pr-7: https://github.com/o/r/pull/7");
         let got = review_command("claude --model x {prompt}", "it's {repo}", "o/r", 7, Path::new("/w"));
         assert_eq!(got, r"claude --model x 'it'\''s o/r'");
+    }
+
+    fn block_event(name: &str, payload: &str) -> String {
+        format!(
+            r#"{{"type":"session_event","payload":{{"session_id":"session:s","event":{{"type":"block_event","payload":{{"block_id":"block:b","creator_name":"com.superlogical.terminal","name":"{name}","payload":{payload}}}}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn events() {
+        let ids = || ("session:s".to_string(), "block:b".to_string());
+        let status = |state: &str, app: &str| {
+            block_event(
+                "program_status_changed",
+                &format!(r#"{{"id":"","record":{{"state":"{state}","app":"{app}","effective_app":"{app}","updated_at":"2026-12-09T12:41:30.9117-07:00","owner":{{"pid":1,"name":"x"}}}},"reason":"report"}}"#),
+            )
+        };
+        let Update::Status { session, block, status: Some(st) } = parse_event(&status("done", "claude-code")) else { panic!() };
+        assert_eq!((session, block, st.state.as_str()), (ids().0, ids().1, "done"));
+        // Another program reporting in the pane means Claude has gone.
+        assert_eq!(parse_event(&status("working", "cargo")), Update::Status { session: ids().0, block: ids().1, status: None });
+        // Child records aren't Claude's own status.
+        let child = block_event("program_status_changed", r#"{"id":"build","record":{"state":"working","effective_app":"claude-code"}}"#);
+        assert_eq!(parse_event(&child), Update::Nothing);
+        assert_eq!(parse_event(&block_event("program_status_removed", r#"{"ids":[""],"reason":"clear"}"#)), Update::Gone { block: ids().1 });
+        assert_eq!(parse_event(&block_event("program_status_removed", r#"{"ids":["build"]}"#)), Update::Nothing);
+        assert_eq!(
+            parse_event(&block_event("title_changed", r#"{"title":"Greeting exchange","owner":{"pid":1,"name":"x"}}"#)),
+            Update::Title { block: ids().1, title: "Greeting exchange".into() }
+        );
+        assert_eq!(parse_event(&block_event("program_resume_changed", r#"{"records":[],"reason":"owner_exited"}"#)), Update::Resume { session: ids().0, block: ids().1 });
+        assert_eq!(parse_event(&block_event("ports_changed", r#"{"status":"ok","ports":[]}"#)), Update::Nothing);
+        let closed = r#"{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_closed","payload":{"block_id":"block:b"}}}}"#;
+        assert_eq!(parse_event(closed), Update::Gone { block: ids().1 });
+        assert_eq!(parse_event(r#"{"type":"client_joined","payload":{}}"#), Update::Nothing);
+        assert_eq!(parse_event(r#"{"type":"session_removed","payload":{"session_id":"session:s"}}"#), Update::Resync);
+        assert_eq!(parse_event("not json"), Update::Nothing);
+    }
+
+    #[test]
+    fn spinner_title() {
+        let pane = Pane { session: "s".into(), block: "block:b".into() };
+        let st = Status { state: "working".into(), ..Default::default() };
+        assert_eq!(session_from(pane.clone(), st.clone(), "✳ Fix the bug".into(), vec![]).title, "Fix the bug");
+        assert_eq!(session_from(pane, st, "✳ Claude Code".into(), vec![]).title, "(untitled)");
     }
 
     #[test]
