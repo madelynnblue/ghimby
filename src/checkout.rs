@@ -23,8 +23,8 @@ pub struct Checkouts {
 /// What to do with a PR's worktree once it's ready.
 pub enum Then {
     Editor,
-    /// Start Claude in a Rex tab with `prompt`, a `review_prompt` template.
-    Review { rex: PathBuf, prompt: String },
+    /// Run the `review_cmd` and `review_prompt` templates, filled once the worktree exists, in a Rex tab.
+    Review { rex: PathBuf, command: String, prompt: String },
 }
 
 pub fn key(repo: &str, number: i64) -> String {
@@ -186,7 +186,7 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     run(dir, "git", args).await
 }
 
-fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
@@ -329,9 +329,10 @@ impl Checkouts {
                 self.progress(k, "opening editor");
                 open_editor(store, &path).await
             }
-            Then::Review { rex, prompt } => {
+            Then::Review { rex, command, prompt } => {
                 self.progress(k, "starting Claude in Rex");
-                crate::rex::start_review(&rex, repo, number, &path, &prompt).await
+                let command = crate::rex::review_command(&command, &prompt, repo, number, &path);
+                crate::rex::start_review(&rex, repo, number, &path, &command).await
             }
         }
     }

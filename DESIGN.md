@@ -248,8 +248,11 @@ the sweep runs `git worktree prune` and drops the record. Open PRs are never rem
 ## Claude sessions
 
 The inbox also lists Claude sessions that need you (on unless the `claude_section` setting is
-`false`). The `claude_source` setting picks where they come from: `rex` (the default), `desktop`,
-or `both`.
+`false`). The `claude_source` setting picks where they come from: `rex`, `desktop`, `both`, or
+`auto` (the default), which uses Rex if its CLI is found and the desktop app if its session folder
+exists. With no source found the section and the Review button are hidden. A failing Rex is
+reported above the section only when `claude_source` names it, since with `auto` an installed Rex
+that isn't running is normal.
 
 **Rex.** Claude Code reports its state to Rex (OSC 7501) and a resume command (OSC 7577). ghimby
 lists every terminal pane through the `rex` CLI (`rex_path`, else `rex` on PATH, else the copy in
@@ -265,11 +268,13 @@ the Rex app) and keeps those whose `program_status` comes from `claude-code`:
   to switch to its session (`session.select`, which needs Remote Control on in Rex's settings), and
   raises the app. It also marks the turn seen.
 
-**Review** (shown when `claude_source` is `rex` or `both`) sits beside Open. If a Rex Claude pane
+**Review** (shown when sessions come from Rex) sits beside Open. If a Rex Claude pane
 already runs in the PR's checkout, it focuses that pane. Otherwise it creates or updates the
 checkout like Open, then opens a `pr-<N>` tab running `claude` in the worktree, in the Rex session
-labelled with the repo's name (created if missing), without changing the active window. The
-`review_prompt` setting is the first message, with {repo}, {number}, {path} and {url} filled in.
+labelled with the repo's name (created if missing), without changing the active window. The tab
+runs the `review_cmd` setting (default `claude {prompt}`) through the user's shell; {prompt} is the
+`review_prompt` setting, and {repo}, {number}, {path} and {url} are filled in both, shell-quoted in
+the command.
 The new pane then shows up as the PR's Claude pill.
 
 **Desktop app.** Read from the app's per-session records under the `claude_sessions_dir` setting

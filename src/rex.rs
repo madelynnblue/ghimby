@@ -13,17 +13,18 @@ use crate::claude::{Pane, Session};
 /// Where the Rex app installs its CLI on macOS, which launchd's PATH doesn't include.
 const MAC_CLI: &str = "~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
 
-/// The `rex` binary: the `rex_path` setting, else `rex` on PATH, else the macOS app's copy.
-pub fn cli(setting: &str) -> PathBuf {
+/// The `rex` binary: the `rex_path` setting, else `rex` on PATH, else the macOS app's copy, else
+/// None when Rex isn't installed.
+pub fn cli(setting: &str) -> Option<PathBuf> {
     if !setting.trim().is_empty() {
-        return crate::checkout::expand_home(setting.trim());
+        return Some(crate::checkout::expand_home(setting.trim()));
     }
     let on_path = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .map(|d| d.join("rex"))
         .find(|p| p.is_file());
-    on_path.unwrap_or_else(|| crate::checkout::expand_home(MAC_CLI))
+    on_path.or_else(|| Some(crate::checkout::expand_home(MAC_CLI)).filter(|p| p.is_file()))
 }
 
 async fn call<T: DeserializeOwned>(rex: &Path, args: &[&str]) -> Result<T> {
@@ -242,17 +243,27 @@ pub fn review_prompt(template: &str, repo: &str, number: i64, path: &Path) -> St
         .replace("{url}", &format!("https://github.com/{repo}/pull/{number}"))
 }
 
-/// Opens a `pr-<number>` tab running Claude in the worktree, in the Rex session named for the
-/// repo (created if missing), without changing which window is active.
-pub async fn start_review(rex: &Path, repo: &str, number: i64, path: &Path, template: &str) -> Result<()> {
+/// Fills a `review_cmd` template: {prompt} becomes the filled, shell-quoted `review_prompt`, and
+/// {repo}, {number}, {path} and {url} are shell-quoted too.
+pub fn review_command(cmd: &str, prompt: &str, repo: &str, number: i64, path: &Path) -> String {
+    let q = crate::checkout::shell_quote;
+    cmd.replace("{prompt}", &q(&review_prompt(prompt, repo, number, path)))
+        .replace("{repo}", &q(repo))
+        .replace("{number}", &number.to_string())
+        .replace("{path}", &q(&path.to_string_lossy()))
+        .replace("{url}", &q(&format!("https://github.com/{repo}/pull/{number}")))
+}
+
+/// Opens a `pr-<number>` tab running `command` (a filled `review_cmd`) in the worktree, in the
+/// Rex session named for the repo (created if missing), without changing which window is active.
+pub async fn start_review(rex: &Path, repo: &str, number: i64, path: &Path, command: &str) -> Result<()> {
     let name = repo.rsplit('/').next().unwrap_or(repo);
     let window = format!("pr-{number}");
     let cwd = path.to_string_lossy().to_string();
-    let prompt = review_prompt(template, repo, number, path);
     let list: SessionList = call(rex, &["ls", "--json"]).await?;
     // --interactive reads the shell's startup files, which put claude on PATH.
     let opts = ["-c", &cwd, "--interactive", "--keep-open"];
-    let cmd = ["--", "claude", &prompt];
+    let cmd = ["--", "sh", "-c", command];
     if let Some(s) = list.sessions.iter().find(|s| s.label.as_deref() == Some(name)) {
         let args = [&["window", "new", &window, "-s", &s.session_id][..], &opts, &["--focus=false"], &cmd].concat();
         run(rex, &args).await
@@ -294,6 +305,8 @@ mod tests {
     fn prompt() {
         let got = review_prompt("{repo}#{number} at {path}: {url}", "o/r", 7, Path::new("/w/pr-7"));
         assert_eq!(got, "o/r#7 at /w/pr-7: https://github.com/o/r/pull/7");
+        let got = review_command("claude --model x {prompt}", "it's {repo}", "o/r", 7, Path::new("/w"));
+        assert_eq!(got, r"claude --model x 'it'\''s o/r'");
     }
 
     #[test]

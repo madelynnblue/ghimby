@@ -282,37 +282,64 @@ impl App {
         self.store.setting("claude_section").is_ok_and(|v| v.trim() != "false")
     }
 
-    /// Claude sessions are read from Rex, so reviews can start there.
-    pub fn rex_enabled(&self) -> bool {
-        self.claude_enabled() && self.store.setting("claude_source").is_ok_and(|v| matches!(v.trim(), "rex" | "both"))
+    /// Which of the desktop app and Rex to read Claude sessions from. `auto` uses each that's
+    /// installed; the third value says a source was named, so its failures are shown.
+    fn claude_sources(&self) -> (bool, bool, bool) {
+        if !self.claude_enabled() {
+            return (false, false, false);
+        }
+        match self.store.setting("claude_source").unwrap_or_default().trim() {
+            "rex" => (false, true, true),
+            "desktop" => (true, false, true),
+            "both" => (true, true, true),
+            _ => (self.claude_dir().is_some_and(|d| d.is_dir()), self.rex_cli().is_some(), false),
+        }
     }
 
-    /// The Rex CLI, for finding and focusing Claude panes.
-    pub fn rex_cli(&self) -> std::path::PathBuf {
+    fn claude_dir(&self) -> Option<std::path::PathBuf> {
+        let dir = self.store.setting("claude_sessions_dir").unwrap_or_default();
+        Some(checkout::expand_home(dir.trim())).filter(|_| !dir.trim().is_empty())
+    }
+
+    /// Some source of Claude sessions is on and installed.
+    pub fn claude_active(&self) -> bool {
+        let (desktop, rex, _) = self.claude_sources();
+        desktop || rex
+    }
+
+    /// Claude sessions are read from Rex, so reviews can start there.
+    pub fn rex_enabled(&self) -> bool {
+        self.claude_sources().1
+    }
+
+    /// The Rex CLI, for finding and focusing Claude panes; None when Rex isn't installed.
+    pub fn rex_cli(&self) -> Option<std::path::PathBuf> {
         crate::rex::cli(&self.store.setting("rex_path").unwrap_or_default())
     }
 
     /// Re-reads Claude sessions from the sources `claude_source` names, bumping the change counter
     /// if they differ.
     pub async fn rescan_claude(&self) {
-        let source = self.store.setting("claude_source").unwrap_or_default();
-        let source = source.trim();
-        let enabled = self.claude_enabled();
+        let (desktop, rex, named) = self.claude_sources();
         let mut sessions = vec![];
         let mut complete = true;
-        if enabled && matches!(source, "desktop" | "both") {
-            let dir = self.store.setting("claude_sessions_dir").unwrap_or_default();
-            if !dir.trim().is_empty() {
-                sessions.extend(crate::claude::scan(&checkout::expand_home(dir.trim())));
-            }
+        if desktop && let Some(dir) = self.claude_dir() {
+            sessions.extend(crate::claude::scan(&dir));
         }
         let mut error = String::new();
-        if enabled && matches!(source, "rex" | "both") {
-            match crate::rex::scan(&self.rex_cli()).await {
+        if rex {
+            let result = match self.rex_cli() {
+                Some(cli) => crate::rex::scan(&cli).await,
+                None => Err(anyhow::anyhow!("rex not found; set rex_path")),
+            };
+            match result {
                 Ok(s) => sessions.extend(s),
                 Err(e) => {
-                    error = format!("{e:#}");
                     complete = false;
+                    // With auto, an installed Rex that isn't running is normal.
+                    if named {
+                        error = format!("{e:#}");
+                    }
                 }
             }
         }

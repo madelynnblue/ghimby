@@ -188,8 +188,8 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "claude_source",
-        default: "rex",
-        help: "Where to find Claude sessions: rex (Claude Code in Rex panes), desktop (the Claude desktop app), or both.",
+        default: "auto",
+        help: "Where to find Claude sessions: rex (Claude Code in Rex panes), desktop (the Claude desktop app), both, or auto (each that's installed).",
         multiline: false,
     },
     Setting {
@@ -201,13 +201,19 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "review_prompt",
         default: "Review PR {number} in {repo} ({url}). ghimby checked it out at {path}, a git worktree at the PR head; `gh pr view {number} --repo {repo}` has its description and base branch.\n\nFocus on correctness: logic errors, races, error handling, edge cases, broken invariants, and behavior changes the description doesn't mention. Then look for test cases the PR misses: paths it changes that no test exercises, boundaries, failure modes.\n\nDon't change files in {path}: ghimby stops updating a checkout that has local changes. Don't post anything to GitHub. Finish with what the PR changes, then findings most severe first with path:line references, then the tests it's missing.",
-        help: "First message for a Claude session started by Review, in a Rex tab. {repo}, {number}, {path} (the worktree) and {url} are filled in.",
+        help: "The {prompt} in review_cmd: the first message for a review. {repo}, {number}, {path} (the worktree) and {url} are filled in.",
         multiline: true,
+    },
+    Setting {
+        key: "review_cmd",
+        default: "claude {prompt}",
+        help: "Command the Review button runs in a Rex tab, through your shell. {prompt} is review_prompt; {repo}, {number}, {path} and {url} are also filled in, all shell-quoted.",
+        multiline: false,
     },
     Setting {
         key: "claude_sessions_dir",
         default: "~/Library/Application Support/Claude/claude-code-sessions",
-        help: "Where the Claude desktop app keeps its session records, for claude_source desktop or both; read-only.",
+        help: "Where the Claude desktop app keeps its session records; read-only.",
         multiline: false,
     },
     Setting {

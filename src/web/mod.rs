@@ -232,7 +232,7 @@ fn claude_link(s: &Session, class: &str, body: Markup) -> Markup {
 
 /// Sessions whose last turn ended after you last opened them.
 fn claude_section(app: &App, now: i64) -> Markup {
-    if !app.claude_enabled() {
+    if !app.claude_active() {
         return html! {};
     }
     let all = app.claude_sessions();
@@ -1161,14 +1161,17 @@ async fn start_review(app: &Arc<App>, repo: String, number: i64) -> Result<(), S
         sessions.iter().find(|s| s.pane.is_some() && !s.cwd.is_empty() && std::path::Path::new(&s.cwd).starts_with(p))
     });
     if let Some(s) = running {
-        crate::rex::focus(&app.rex_cli(), s.pane.as_ref().unwrap()).await.map_err(|e| format!("{e:#}"))?;
+        let rex = app.rex_cli().ok_or("rex not found; set rex_path")?;
+        crate::rex::focus(&rex, s.pane.as_ref().unwrap()).await.map_err(|e| format!("{e:#}"))?;
         if s.finished_at > 0 {
             let _ = app.mark_claude_seen(&s.id, s.finished_at);
         }
         return Ok(());
     }
+    let rex = app.rex_cli().ok_or("rex not found; set rex_path")?;
     let prompt = app.store.setting("review_prompt").unwrap_or_default();
-    start_checkout(app, repo, number, checkout::Then::Review { rex: app.rex_cli(), prompt });
+    let command = app.store.setting("review_cmd").unwrap_or_default();
+    start_checkout(app, repo, number, checkout::Then::Review { rex, command, prompt });
     Ok(())
 }
 
@@ -1253,7 +1256,10 @@ async fn focus_claude(State(app): S, Form(f): Form<FocusForm>) -> Response {
     let Some((s, pane)) = sessions.iter().find(|s| s.id == f.id).and_then(|s| Some((s, s.pane.as_ref()?))) else {
         return (axum::http::StatusCode::NOT_FOUND, "no such Rex pane; it may have closed").into_response();
     };
-    if let Err(e) = crate::rex::focus(&app.rex_cli(), pane).await {
+    let Some(rex) = app.rex_cli() else {
+        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "rex not found; set rex_path").into_response();
+    };
+    if let Err(e) = crate::rex::focus(&rex, pane).await {
         return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response();
     }
     if s.finished_at > 0
