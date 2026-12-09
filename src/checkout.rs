@@ -23,7 +23,7 @@ pub struct Checkouts {
 /// What to do with a PR's worktree once it's ready.
 pub enum Then {
     Editor,
-    /// Run the `review_cmd` and `review_prompt` templates, filled once the worktree exists, in a Rex tab.
+    /// Open the editor, then run the `review_cmd` and `review_prompt` templates, filled once the worktree exists, in a Rex tab.
     Review { rex: PathBuf, command: String, prompt: String },
 }
 
@@ -330,9 +330,13 @@ impl Checkouts {
                 open_editor(store, &path).await
             }
             Then::Review { rex, command, prompt } => {
+                // Everything Open does, then the review; an editor failure doesn't stop the review.
+                self.progress(k, "opening editor");
+                let editor = open_editor(store, &path).await;
                 self.progress(k, "starting Claude in Rex");
                 let command = crate::rex::review_command(&command, &prompt, repo, number, &path);
-                crate::rex::start_review(&rex, repo, number, &path, &command).await
+                crate::rex::start_review(&rex, repo, number, &path, &command).await?;
+                editor
             }
         }
     }

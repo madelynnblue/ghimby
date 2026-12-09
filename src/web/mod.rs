@@ -304,7 +304,7 @@ fn open_cell(k: &str, action: &str, local: &Local) -> Markup {
         @if local.rex && let Some(review) = action.strip_suffix("/open") {
             " "
             form method="post" action=(format!("{review}/review")) style="display:inline" {
-                button title="Check out in a worktree and start a Claude review of it in a Rex tab, or go to the one already running there" { "Review" }
+                button title="Open, then start a Claude review in a Rex tab, or go to the one already running there" { "Review" }
             }
         }
         @if let Some(msg) = local.running.get(k) {
@@ -1152,8 +1152,8 @@ fn start_checkout(app: &Arc<App>, repo: String, number: i64, then: checkout::The
     tokio::spawn(async move { app.checkouts.open(&app.store, &repo, number, then).await });
 }
 
-/// Focuses a Rex Claude pane already running in the PR's checkout, or else checks it out and
-/// starts a review there in the background.
+/// Does what Open does, and focuses a Rex Claude pane already running in the PR's checkout or
+/// else starts a review there, in the background.
 async fn start_review(app: &Arc<App>, repo: String, number: i64) -> Result<(), String> {
     let path = app.store.checkout(&repo, number).ok().flatten().map(|c| c.path).filter(|p| !p.is_empty());
     let sessions = app.claude_sessions();
@@ -1162,10 +1162,18 @@ async fn start_review(app: &Arc<App>, repo: String, number: i64) -> Result<(), S
     });
     if let Some(s) = running {
         let rex = app.rex_cli().ok_or("rex not found; set rex_path")?;
-        crate::rex::focus(&rex, s.pane.as_ref().unwrap()).await.map_err(|e| format!("{e:#}"))?;
-        if s.finished_at > 0 {
-            let _ = app.mark_claude_seen(&s.id, s.finished_at);
-        }
+        let (s, pane) = (s.clone(), s.pane.clone().unwrap());
+        app.checkouts.running.lock().unwrap().insert(key(&repo, number), "starting".into());
+        let app = app.clone();
+        // Focused after Open, so the editor doesn't come up over the pane.
+        tokio::spawn(async move {
+            app.checkouts.open(&app.store, &repo, number, checkout::Then::Editor).await;
+            if let Err(e) = crate::rex::focus(&rex, &pane).await {
+                tracing::warn!("focusing Rex pane: {e:#}");
+            } else if s.finished_at > 0 {
+                let _ = app.mark_claude_seen(&s.id, s.finished_at);
+            }
+        });
         return Ok(());
     }
     let rex = app.rex_cli().ok_or("rex not found; set rex_path")?;

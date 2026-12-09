@@ -274,9 +274,9 @@ minute, and a settings save restarts it.
   to switch to its session (`session.select`, which needs Remote Control on in Rex's settings), and
   raises the app. It also marks the turn seen.
 
-**Review** (shown when sessions come from Rex) sits beside Open. If a Rex Claude pane
-already runs in the PR's checkout, it focuses that pane. Otherwise it creates or updates the
-checkout like Open, then opens a `pr-<N>` tab running `claude` in the worktree, in the Rex session
+**Review** (shown when sessions come from Rex) sits beside Open and does everything Open
+does (update the checkout, open the editor). Then, if a Rex Claude pane already runs in the PR's
+checkout, it focuses that pane; otherwise it opens a `pr-<N>` tab running `claude` in the worktree, in the Rex session
 labelled with the repo's name (created if missing), without changing the active window. The tab
 runs the `review_cmd` setting (default `claude {prompt}`) through the user's shell; {prompt} is the
 `review_prompt` setting, and {repo}, {number}, {path} and {url} are filled in both, shell-quoted in
