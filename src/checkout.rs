@@ -20,6 +20,13 @@ pub struct Checkouts {
     changes: Changes,
 }
 
+/// What to do with a PR's worktree once it's ready.
+pub enum Then {
+    Editor,
+    /// Start Claude in a Rex tab with `prompt`, a `review_prompt` template.
+    Review { rex: PathBuf, prompt: String },
+}
+
 pub fn key(repo: &str, number: i64) -> String {
     format!("{repo}#{number}")
 }
@@ -197,14 +204,14 @@ impl Checkouts {
         self.changes.bump();
     }
 
-    /// Creates or updates the PR's worktree and opens it in the editor. The outcome is stored as
-    /// the checkout's status.
-    pub async fn open(&self, store: &Store, repo: &str, number: i64) {
+    /// Creates or updates the PR's worktree, then opens it in the editor or starts a review in it.
+    /// The outcome is stored as the checkout's status.
+    pub async fn open(&self, store: &Store, repo: &str, number: i64, then: Then) {
         let k = key(repo, number);
         let lock = self.lock(&k);
         let _guard = lock.lock().await;
         self.progress(&k, "starting");
-        let result = self.open_locked(store, repo, number, &k).await;
+        let result = self.open_locked(store, repo, number, &k, then).await;
         self.running.lock().unwrap().remove(&k);
         if let Err(e) = result {
             let mut c = store.checkout(repo, number).ok().flatten().unwrap_or(Checkout {
@@ -261,7 +268,7 @@ impl Checkouts {
         Ok(dest)
     }
 
-    async fn open_locked(&self, store: &Store, repo: &str, number: i64, k: &str) -> Result<()> {
+    async fn open_locked(&self, store: &Store, repo: &str, number: i64, k: &str, then: Then) -> Result<()> {
         let clone = self.find_or_clone(store, repo, k).await?;
         let branch = format!("worktree-pr-{number}");
         let path = clone.join(WORKTREE_DIR).join(format!("pr-{number}"));
@@ -317,9 +324,16 @@ impl Checkouts {
             updated_at: now(),
         })?;
 
-        self.progress(k, "opening editor");
-        open_editor(store, &path).await?;
-        Ok(())
+        match then {
+            Then::Editor => {
+                self.progress(k, "opening editor");
+                open_editor(store, &path).await
+            }
+            Then::Review { rex, prompt } => {
+                self.progress(k, "starting Claude in Rex");
+                crate::rex::start_review(&rex, repo, number, &path, &prompt).await
+            }
+        }
     }
 }
 

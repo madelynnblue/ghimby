@@ -41,6 +41,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/settings/reset-sync", post(reset_sync))
         .route("/settings/rescan", post(rescan))
         .route("/item/{id}/open", post(open_item))
+        .route("/item/{id}/review", post(review_item))
         .route("/item/{id}/ignore", post(ignore_item))
         .route("/checkouts/remove", post(remove_checkout))
         .route("/claude/dismiss", post(dismiss_claude))
@@ -49,6 +50,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/pr/{owner}/{repo}/{number}/refresh", post(pr::refresh))
         .route("/pr/{owner}/{repo}/{number}/approve", post(pr::approve))
         .route("/pr/{owner}/{repo}/{number}/open", post(pr::open))
+        .route("/pr/{owner}/{repo}/{number}/review", post(pr::review))
         .route("/js/{name}", get(js))
         .layer(middleware::from_fn_with_state(port, guard))
         .with_state(app)
@@ -159,11 +161,17 @@ mod tests {
             updated_at: 0,
         };
         let cell = |status: &str| {
-            let local = Local { checkouts: HashMap::from([("o/r#1".into(), c(status))]), running: HashMap::new(), claude: HashMap::new() };
+            let local = Local { checkouts: HashMap::from([("o/r#1".into(), c(status))]), running: HashMap::new(), claude: HashMap::new(), rex: false };
             open_cell("o/r#1", "/x", &local).into_string()
         };
         assert!(cell("error: boom").contains(r#"<div class="muted small bad" title="/p">error: boom</div>"#));
         assert!(cell("not updated: dirty").contains(r#"<div class="muted small" title="/p">"#));
+        let review = |rex: bool, action: &str| {
+            let local = Local { checkouts: HashMap::new(), running: HashMap::new(), claude: HashMap::new(), rex };
+            open_cell("o/r#1", action, &local).into_string()
+        };
+        assert!(review(true, "/item/x/open").contains(r#"action="/item/x/review""#));
+        assert!(!review(false, "/item/x/open").contains("Review"));
         assert_eq!(tag_class("failed"), "tag bad");
         assert_eq!(tag_class("running"), "tag");
     }
@@ -174,6 +182,8 @@ struct Local {
     checkouts: HashMap<String, Checkout>,
     running: HashMap<String, String>,
     claude: HashMap<String, Vec<Session>>,
+    /// Claude sessions come from Rex, so PRs get a Review button.
+    rex: bool,
 }
 
 impl Local {
@@ -191,7 +201,7 @@ impl Local {
                 claude.entry(k.clone()).or_default().push(s.clone());
             }
         }
-        Local { checkouts, running: app.checkouts.running.lock().unwrap().clone(), claude }
+        Local { checkouts, running: app.checkouts.running.lock().unwrap().clone(), claude, rex: app.rex_enabled() }
     }
 }
 
@@ -290,6 +300,12 @@ fn open_cell(k: &str, action: &str, local: &Local) -> Markup {
     html! {
         form method="post" action=(action) style="display:inline" {
             button title="Check out in a worktree and open the editor" { "Open" }
+        }
+        @if local.rex && let Some(review) = action.strip_suffix("/open") {
+            " "
+            form method="post" action=(format!("{review}/review")) style="display:inline" {
+                button title="Check out in a worktree and start a Claude review of it in a Rex tab, or go to the one already running there" { "Review" }
+            }
         }
         @if let Some(msg) = local.running.get(k) {
             div.muted { (msg) "…" }
@@ -1126,10 +1142,48 @@ async fn open_item(State(app): S, Path(id): Path<String>) -> Response {
 
 /// Checks out `repo`#`number` in a worktree and opens the editor, in the background.
 fn start_open(app: &Arc<App>, repo: String, number: i64) {
+    start_checkout(app, repo, number, checkout::Then::Editor);
+}
+
+fn start_checkout(app: &Arc<App>, repo: String, number: i64, then: checkout::Then) {
     // Show progress right away, before the task gets scheduled.
     app.checkouts.running.lock().unwrap().insert(key(&repo, number), "starting".into());
     let app = app.clone();
-    tokio::spawn(async move { app.checkouts.open(&app.store, &repo, number).await });
+    tokio::spawn(async move { app.checkouts.open(&app.store, &repo, number, then).await });
+}
+
+/// Focuses a Rex Claude pane already running in the PR's checkout, or else checks it out and
+/// starts a review there in the background.
+async fn start_review(app: &Arc<App>, repo: String, number: i64) -> Result<(), String> {
+    let path = app.store.checkout(&repo, number).ok().flatten().map(|c| c.path).filter(|p| !p.is_empty());
+    let sessions = app.claude_sessions();
+    let running = path.as_ref().and_then(|p| {
+        sessions.iter().find(|s| s.pane.is_some() && !s.cwd.is_empty() && std::path::Path::new(&s.cwd).starts_with(p))
+    });
+    if let Some(s) = running {
+        crate::rex::focus(&app.rex_cli(), s.pane.as_ref().unwrap()).await.map_err(|e| format!("{e:#}"))?;
+        if s.finished_at > 0 {
+            let _ = app.mark_claude_seen(&s.id, s.finished_at);
+        }
+        return Ok(());
+    }
+    let prompt = app.store.setting("review_prompt").unwrap_or_default();
+    start_checkout(app, repo, number, checkout::Then::Review { rex: app.rex_cli(), prompt });
+    Ok(())
+}
+
+async fn review_item(State(app): S, Path(id): Path<String>) -> Response {
+    let items = app.items();
+    let Some(it) = items.iter().find(|it| it.id == id) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such item").into_response();
+    };
+    let (Value::Str(repo), Value::Int(number)) = (it.get("repo").clone(), it.get("number").clone()) else {
+        return (axum::http::StatusCode::BAD_REQUEST, "not a pull request").into_response();
+    };
+    match start_review(&app, repo, number).await {
+        Ok(()) => Redirect::to("/").into_response(),
+        Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
 }
 
 /// GitHub owner and repo names; anything else could escape clone_path.

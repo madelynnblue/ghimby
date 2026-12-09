@@ -52,6 +52,8 @@ struct SessionList {
 #[derive(Deserialize)]
 struct RexSession {
     session_id: String,
+    #[serde(default)]
+    label: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -231,6 +233,35 @@ pub async fn focus(rex: &Path, pane: &Pane) -> Result<()> {
     Ok(())
 }
 
+/// Fills a `review_prompt` template's {repo}, {number}, {path} and {url}.
+pub fn review_prompt(template: &str, repo: &str, number: i64, path: &Path) -> String {
+    template
+        .replace("{repo}", repo)
+        .replace("{number}", &number.to_string())
+        .replace("{path}", &path.to_string_lossy())
+        .replace("{url}", &format!("https://github.com/{repo}/pull/{number}"))
+}
+
+/// Opens a `pr-<number>` tab running Claude in the worktree, in the Rex session named for the
+/// repo (created if missing), without changing which window is active.
+pub async fn start_review(rex: &Path, repo: &str, number: i64, path: &Path, template: &str) -> Result<()> {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let window = format!("pr-{number}");
+    let cwd = path.to_string_lossy().to_string();
+    let prompt = review_prompt(template, repo, number, path);
+    let list: SessionList = call(rex, &["ls", "--json"]).await?;
+    // --interactive reads the shell's startup files, which put claude on PATH.
+    let opts = ["-c", &cwd, "--interactive", "--keep-open"];
+    let cmd = ["--", "claude", &prompt];
+    if let Some(s) = list.sessions.iter().find(|s| s.label.as_deref() == Some(name)) {
+        let args = [&["window", "new", &window, "-s", &s.session_id][..], &opts, &["--focus=false"], &cmd].concat();
+        run(rex, &args).await
+    } else {
+        let args = [&["new", name, "--window", &window][..], &opts, &cmd].concat();
+        run(rex, &args).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +288,12 @@ mod tests {
         assert_eq!((got.status.as_str(), got.detail.as_str()), ("blocked", "permission: Bash"));
         assert_eq!(got.finished_at, 1796837489555);
         assert!(got.unseen);
+    }
+
+    #[test]
+    fn prompt() {
+        let got = review_prompt("{repo}#{number} at {path}: {url}", "o/r", 7, Path::new("/w/pr-7"));
+        assert_eq!(got, "o/r#7 at /w/pr-7: https://github.com/o/r/pull/7");
     }
 
     #[test]

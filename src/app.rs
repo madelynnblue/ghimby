@@ -282,6 +282,11 @@ impl App {
         self.store.setting("claude_section").is_ok_and(|v| v.trim() != "false")
     }
 
+    /// Claude sessions are read from Rex, so reviews can start there.
+    pub fn rex_enabled(&self) -> bool {
+        self.claude_enabled() && self.store.setting("claude_source").is_ok_and(|v| matches!(v.trim(), "rex" | "both"))
+    }
+
     /// The Rex CLI, for finding and focusing Claude panes.
     pub fn rex_cli(&self) -> std::path::PathBuf {
         crate::rex::cli(&self.store.setting("rex_path").unwrap_or_default())

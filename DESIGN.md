@@ -265,6 +265,13 @@ the Rex app) and keeps those whose `program_status` comes from `claude-code`:
   to switch to its session (`session.select`, which needs Remote Control on in Rex's settings), and
   raises the app. It also marks the turn seen.
 
+**Review** (shown when `claude_source` is `rex` or `both`) sits beside Open. If a Rex Claude pane
+already runs in the PR's checkout, it focuses that pane. Otherwise it creates or updates the
+checkout like Open, then opens a `pr-<N>` tab running `claude` in the worktree, in the Rex session
+labelled with the repo's name (created if missing), without changing the active window. The
+`review_prompt` setting is the first message, with {repo}, {number}, {path} and {url} filled in.
+The new pane then shows up as the PR's Claude pill.
+
 **Desktop app.** Read from the app's per-session records under the `claude_sessions_dir` setting
 (`<dir>/<account>/<org>/local_*.json`). ghimby never writes there, and the format is the app's own,
 so unparseable records are skipped. Titles link to `claude://claude.ai/epitaxy/<id>`.

@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Markup, PreEscaped, html};
 
-use super::{Local, S, ago, ignore_button, local_cell, open_cell, page, review_badge, start_open, valid_repo};
+use super::{Local, S, ago, ignore_button, local_cell, open_cell, page, review_badge, start_open, start_review, valid_repo};
 use crate::prpage::{self, PrPage, Thread, parse_patch, thread_anchor};
 use crate::item::Value;
 use crate::store::now;
@@ -48,6 +48,19 @@ pub async fn open(State(app): S, Path((owner, repo, number)): Path<(String, Stri
     let back = href(&repo, number);
     start_open(&app, repo, number);
     Redirect::to(&back).into_response()
+}
+
+/// Starts or goes to a Claude review of any PR, including ones that aren't in the inbox.
+pub async fn review(State(app): S, Path((owner, repo, number)): Path<(String, String, i64)>) -> Response {
+    if !valid_repo(&owner, &repo) || number <= 0 {
+        return (axum::http::StatusCode::BAD_REQUEST, "bad repo or PR number").into_response();
+    }
+    let repo = format!("{owner}/{repo}");
+    let back = href(&repo, number);
+    match start_review(&app, repo, number).await {
+        Ok(()) => Redirect::to(&back).into_response(),
+        Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
 }
 
 #[derive(serde::Deserialize)]

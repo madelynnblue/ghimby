@@ -199,6 +199,12 @@ pub const SETTINGS: &[Setting] = &[
         multiline: false,
     },
     Setting {
+        key: "review_prompt",
+        default: "Review PR {number} in {repo} ({url}). ghimby checked it out at {path}, a git worktree at the PR head; `gh pr view {number} --repo {repo}` has its description and base branch.\n\nFocus on correctness: logic errors, races, error handling, edge cases, broken invariants, and behavior changes the description doesn't mention. Then look for test cases the PR misses: paths it changes that no test exercises, boundaries, failure modes.\n\nDon't change files in {path}: ghimby stops updating a checkout that has local changes. Don't post anything to GitHub. Finish with what the PR changes, then findings most severe first with path:line references, then the tests it's missing.",
+        help: "First message for a Claude session started by Review, in a Rex tab. {repo}, {number}, {path} (the worktree) and {url} are filled in.",
+        multiline: true,
+    },
+    Setting {
         key: "claude_sessions_dir",
         default: "~/Library/Application Support/Claude/claude-code-sessions",
         help: "Where the Claude desktop app keeps its session records, for claude_source desktop or both; read-only.",
