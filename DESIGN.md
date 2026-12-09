@@ -247,26 +247,45 @@ the sweep runs `git worktree prune` and drops the record. Open PRs are never rem
 
 ## Claude sessions
 
-The inbox also lists Claude desktop app sessions that need you (on unless the `claude_section`
-setting is `false`), read from the app's per-session records under the `claude_sessions_dir` setting (`<dir>/<account>/<org>/local_*.json`). ghimby
-never writes there, and the format is the app's own, so unparseable records are skipped.
+The inbox also lists Claude sessions that need you (on unless the `claude_section` setting is
+`false`). The `claude_source` setting picks where they come from: `rex` (the default), `desktop`,
+or `both`.
 
-- **Claude section**, above Shown: open sessions whose last turn ended after you last opened them,
-  with the app's post-turn status and what it says you need to do. The title links to
-  `claude://claude.ai/epitaxy/<id>`, which opens the session in the app; opening it clears the row.
-- **PR rows** get a "Claude" pill for each open session linked to the PR: one the app linked by PR
-  number, or one running inside that PR's ghimby checkout. A dot marks an unseen one.
+**Rex.** Claude Code reports its state to Rex (OSC 7501) and a resume command (OSC 7577). ghimby
+lists every terminal pane through the `rex` CLI (`rex_path`, else `rex` on PATH, else the copy in
+the Rex app) and keeps those whose `program_status` comes from `claude-code`:
+
+- The id is the Claude session id from the resume command (`claude --resume <id>`), else the block
+  id; the title is the pane's title; the cwd is the resume record's, else the foreground process's.
+- `done`, `blocked` (with its kind, such as permission or question) and `error` wait on you, and the
+  status's `updated_at` is the turn's end. `idle` (a fresh prompt) and `working` don't.
+- Rex doesn't record when you last looked at a pane, so a waiting session stays listed until you
+  open it from ghimby or dismiss it.
+- Opening posts to `/claude/focus`, which runs `rex focus` on the pane, asks this computer's Rex app
+  to switch to its session (`session.select`, which needs Remote Control on in Rex's settings), and
+  raises the app. It also marks the turn seen.
+
+**Desktop app.** Read from the app's per-session records under the `claude_sessions_dir` setting
+(`<dir>/<account>/<org>/local_*.json`). ghimby never writes there, and the format is the app's own,
+so unparseable records are skipped. Titles link to `claude://claude.ai/epitaxy/<id>`.
+
 - "Unseen" uses the record's timestamps: a turn edge after the user's latest message is the turn's
   end, and it's unseen when later than `lastFocusedAt`. The app keeps only each session's latest
   focus, so the most recently focused session counts as seen. A turn you watched finish and then
   left still counts as unseen until you open it again.
-- **Dismiss** on a row hides it until the session finishes another turn. ghimby stores the dismissed
-  turn's end in `claude_dismissed(id, finished_at)` and drops the row once the session closes. It
-  can't clear the app's own sidebar dot.
-- Records are re-read every 5 seconds while an inbox tab is visible, bumping the change counter
-  when the list differs.
 - Sessions waiting mid-turn on a permission or question aren't in the records; the app's own
   notifications cover those.
+
+**Both sources:**
+
+- **Claude section**, above Shown: sessions waiting on you, with their status and detail.
+- **PR rows** get a "Claude" pill for each open session linked to the PR: one the desktop app linked
+  by PR number, or one running inside that PR's ghimby checkout. A dot marks an unseen one.
+- **Dismiss** on a row hides it until the session finishes another turn or needs you again. ghimby
+  stores the dismissed turn's end in `claude_dismissed(id, finished_at)` and drops the row once the
+  session closes. It can't clear the desktop app's own sidebar dot.
+- Sessions are re-read every 5 seconds while an inbox tab is visible, bumping the change counter
+  when the list differs. A failed Rex scan shows its error above the section and keeps dismissals.
 
 ## Not in v1
 

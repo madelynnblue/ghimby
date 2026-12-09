@@ -6,6 +6,7 @@ mod codeowners;
 mod glob;
 mod item;
 mod prpage;
+mod rex;
 mod rules;
 mod source;
 mod store;
@@ -53,6 +54,7 @@ async fn main() -> Result<()> {
         viewers: tokio::sync::watch::channel(0).0,
         synced_at: Default::default(),
         claude: Default::default(),
+        claude_error: Default::default(),
     });
     app.rebuild_items()?;
     tokio::spawn(app.clone().sync_loop());

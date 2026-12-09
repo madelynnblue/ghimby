@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -59,8 +59,9 @@ pub struct App {
     /// Inbox tabs open and visible; background syncing waits for one.
     pub viewers: watch::Sender<usize>,
     pub synced_at: AtomicI64,
-    /// Open Claude desktop sessions, re-read every few seconds while an inbox tab is visible.
+    /// Open Claude sessions, re-read every few seconds while an inbox tab is visible.
     pub claude: RwLock<Arc<Vec<crate::claude::Session>>>,
+    pub claude_error: Mutex<String>,
 }
 
 /// Without a visible inbox tab, sync only this often, so auto-update and checkout cleanup still run.
@@ -277,37 +278,89 @@ impl App {
         self.claude.read().unwrap().clone()
     }
 
-    /// Re-reads the Claude app's session records, bumping the change counter if they differ.
     pub fn claude_enabled(&self) -> bool {
         self.store.setting("claude_section").is_ok_and(|v| v.trim() != "false")
     }
 
-    pub fn rescan_claude(&self) {
-        let dir = self.store.setting("claude_sessions_dir").unwrap_or_default();
-        let mut sessions = match dir.trim() {
-            d if d.is_empty() || !self.claude_enabled() => vec![],
-            d => crate::claude::scan(&checkout::expand_home(d)),
-        };
+    /// The Rex CLI, for finding and focusing Claude panes.
+    pub fn rex_cli(&self) -> std::path::PathBuf {
+        crate::rex::cli(&self.store.setting("rex_path").unwrap_or_default())
+    }
+
+    /// Re-reads Claude sessions from the sources `claude_source` names, bumping the change counter
+    /// if they differ.
+    pub async fn rescan_claude(&self) {
+        let source = self.store.setting("claude_source").unwrap_or_default();
+        let source = source.trim();
+        let enabled = self.claude_enabled();
+        let mut sessions = vec![];
+        let mut complete = true;
+        if enabled && matches!(source, "desktop" | "both") {
+            let dir = self.store.setting("claude_sessions_dir").unwrap_or_default();
+            if !dir.trim().is_empty() {
+                sessions.extend(crate::claude::scan(&checkout::expand_home(dir.trim())));
+            }
+        }
+        let mut error = String::new();
+        if enabled && matches!(source, "rex" | "both") {
+            match crate::rex::scan(&self.rex_cli()).await {
+                Ok(s) => sessions.extend(s),
+                Err(e) => {
+                    error = format!("{e:#}");
+                    complete = false;
+                }
+            }
+        }
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.finished_at));
         crate::claude::apply_dismissed(&mut sessions, &self.store.claude_dismissed().unwrap_or_default());
-        // An empty scan may be a transient read failure; keep dismissals until sessions show up.
-        if !sessions.is_empty() {
+        // An empty or failed scan may be transient; keep dismissals until sessions show up.
+        if complete && !sessions.is_empty() {
             let open: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
             if let Err(e) = self.store.prune_claude_dismissed(&open) {
                 tracing::warn!("pruning Claude dismissals: {e:#}");
             }
         }
-        let mut cur = self.claude.write().unwrap();
-        if **cur != sessions {
-            *cur = Arc::new(sessions);
+        let changed = {
+            let mut cur = self.claude.write().unwrap();
+            let changed = **cur != sessions;
+            if changed {
+                *cur = Arc::new(sessions);
+            }
+            changed
+        };
+        let mut err = self.claude_error.lock().unwrap();
+        if changed || *err != error {
+            if *err != error && !error.is_empty() {
+                tracing::warn!("listing Claude sessions in Rex: {error}");
+            }
+            *err = error;
             self.changes.bump();
         }
     }
 
-    /// The files are local and small, so polling is cheap; it pauses with no inbox tab visible.
+    /// Why the last Rex scan failed, or empty.
+    pub fn claude_error(&self) -> String {
+        self.claude_error.lock().unwrap().clone()
+    }
+
+    /// Hides a session until its next turn ends, without waiting for a rescan.
+    pub fn mark_claude_seen(&self, id: &str, finished_at: i64) -> Result<()> {
+        self.store.dismiss_claude(id, finished_at)?;
+        let mut cur = self.claude.write().unwrap();
+        let mut sessions = (**cur).clone();
+        crate::claude::apply_dismissed(&mut sessions, &[(id.to_string(), finished_at)].into());
+        if **cur != sessions {
+            *cur = Arc::new(sessions);
+            self.changes.bump();
+        }
+        Ok(())
+    }
+
+    /// Polls while an inbox tab is visible: the desktop files are small and Rex answers locally.
     pub async fn claude_loop(self: Arc<Self>) {
         let mut viewers = self.viewers.subscribe();
         loop {
-            self.rescan_claude();
+            self.rescan_claude().await;
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 _ = viewers.changed() => {}

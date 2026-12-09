@@ -183,13 +183,25 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "claude_section",
         default: "true",
-        help: "Show Claude desktop sessions that need you at the top of the inbox.",
+        help: "Show Claude sessions that need you at the top of the inbox.",
+        multiline: false,
+    },
+    Setting {
+        key: "claude_source",
+        default: "rex",
+        help: "Where to find Claude sessions: rex (Claude Code in Rex panes), desktop (the Claude desktop app), or both.",
+        multiline: false,
+    },
+    Setting {
+        key: "rex_path",
+        default: "",
+        help: "The rex command. Empty uses rex on PATH, else the copy inside the Rex app.",
         multiline: false,
     },
     Setting {
         key: "claude_sessions_dir",
         default: "~/Library/Application Support/Claude/claude-code-sessions",
-        help: "Where the Claude desktop app keeps its session records; read-only.",
+        help: "Where the Claude desktop app keeps its session records, for claude_source desktop or both; read-only.",
         multiline: false,
     },
     Setting {

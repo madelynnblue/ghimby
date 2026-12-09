@@ -44,6 +44,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/item/{id}/ignore", post(ignore_item))
         .route("/checkouts/remove", post(remove_checkout))
         .route("/claude/dismiss", post(dismiss_claude))
+        .route("/claude/focus", post(focus_claude))
         .route("/pr/{owner}/{repo}/{number}", get(pr::show))
         .route("/pr/{owner}/{repo}/{number}/refresh", post(pr::refresh))
         .route("/pr/{owner}/{repo}/{number}/approve", post(pr::approve))
@@ -199,28 +200,47 @@ fn claude_badges(it: &Item, local: &Local) -> Markup {
     let Some(k) = crate::prpage::item_key(it) else { return html! {} };
     html! {
         @for s in local.claude.get(&k).into_iter().flatten() {
-            a.tag href=(s.link()) title=(format!("Open Claude session: {}", s.title)) { @if s.unseen { "● " } "Claude" }
+            (claude_link(s, "tag", html! { @if s.unseen { "● " } "Claude" }))
+        }
+    }
+}
+
+/// Opens a session: a claude:// link for the desktop app, or a post that focuses its Rex pane.
+fn claude_link(s: &Session, class: &str, body: Markup) -> Markup {
+    let title = format!("Open Claude session: {}", s.title);
+    html! {
+        @if let Some(href) = s.link() {
+            a class=(class) href=(href) title=(title) { (body) }
+        } @else {
+            form.inline method="post" action="/claude/focus" {
+                input type="hidden" name="id" value=(s.id);
+                button class=(format!("{class} link").trim()) title=(title) { (body) }
+            }
         }
     }
 }
 
 /// Sessions whose last turn ended after you last opened them.
 fn claude_section(app: &App, now: i64) -> Markup {
-    if !app.claude_enabled() || app.store.setting("claude_sessions_dir").unwrap_or_default().trim().is_empty() {
+    if !app.claude_enabled() {
         return html! {};
     }
     let all = app.claude_sessions();
     let unseen: Vec<&Session> = all.iter().filter(|s| s.unseen).collect();
+    let error = app.claude_error();
     html! {
-        h2 title="Claude desktop sessions whose last turn ended after you last opened them" {
+        h2 title="Claude sessions that are waiting on you or whose last turn ended after you last opened them" {
             "Claude " span.muted { "(" (unseen.len()) " of " (all.len()) " open)" }
+        }
+        @if !error.is_empty() {
+            p.muted.small.bad { "Couldn't list Rex panes: " (error) }
         }
         @if !unseen.is_empty() {
             table {
                 tr { th { "Session" } th { "Project" } th { "Status" } th { "Finished" } th { "" } }
                 @for s in unseen {
                     tr {
-                        td { a href=(s.link()) { (s.title) } }
+                        td { (claude_link(s, "", html! { (s.title) })) }
                         td.nowrap.muted title=(s.cwd) { (s.project()) }
                         td { @if !s.status.is_empty() { span class=(tag_class(&s.status)) { (s.status.replace('_', " ")) } } (s.detail) }
                         td.nowrap.muted { (ago(now - s.finished_at / 1000)) }
@@ -228,7 +248,7 @@ fn claude_section(app: &App, now: i64) -> Markup {
                             form method="post" action="/claude/dismiss" style="display:inline" {
                                 input type="hidden" name="id" value=(s.id);
                                 input type="hidden" name="finished_at" value=(s.finished_at);
-                                button title="Hide until this session finishes another turn. The app's own sidebar dot stays." { "Dismiss" }
+                                button title="Hide until this session finishes another turn or needs you again." { "Dismiss" }
                             }
                         }
                     }
@@ -248,8 +268,8 @@ fn tag_class(status: &str) -> String {
 
 fn status_class(status: &str) -> Option<&'static str> {
     match status {
-        "completed" | "review_ready" => Some("good"),
-        "blocked" | "failed" => Some("bad"),
+        "completed" | "review_ready" | "done" => Some("good"),
+        "blocked" | "failed" | "error" => Some("bad"),
         _ => None,
     }
 }
@@ -346,6 +366,9 @@ th { color: var(--muted); font-weight: 500; }
 .muted { color: var(--muted); } .bad { color: var(--bad); } .good { color: var(--good); }
 .tag.good { border-color: var(--good); } .tag.bad { border-color: var(--bad); }
 .tag { display: inline-block; font-size: 12px; padding: 0 6px; border: 1px solid var(--border); border-radius: 10px; margin-right: 4px; }
+form.inline { display: inline; }
+button.link { background: none; color: var(--accent); } button.link:not(.tag) { border: none; padding: 0; text-align: left; }
+button.link:hover { text-decoration: underline; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
 details > summary { cursor: pointer; padding: 4px 0; }
 textarea, input[type=text], input[type=password], select { font: 13px ui-monospace, monospace; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
@@ -1139,13 +1162,39 @@ struct DismissForm {
 }
 
 async fn dismiss_claude(State(app): S, Form(f): Form<DismissForm>) -> Response {
-    if !f.id.starts_with("local_") {
+    if !valid_claude_id(&f.id) {
         return (axum::http::StatusCode::BAD_REQUEST, "not a session id").into_response();
     }
-    if let Err(e) = app.store.dismiss_claude(&f.id, f.finished_at) {
+    if let Err(e) = app.mark_claude_seen(&f.id, f.finished_at) {
         return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
-    app.rescan_claude();
+    Redirect::to("/").into_response()
+}
+
+/// Desktop `local_<uuid>`, a Claude session uuid, or a Rex `block:<uuid>`.
+fn valid_claude_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 100 && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_:".contains(c))
+}
+
+#[derive(Deserialize)]
+struct FocusForm {
+    id: String,
+}
+
+/// Brings a session's Rex pane to the front and counts its last turn as seen.
+async fn focus_claude(State(app): S, Form(f): Form<FocusForm>) -> Response {
+    let sessions = app.claude_sessions();
+    let Some((s, pane)) = sessions.iter().find(|s| s.id == f.id).and_then(|s| Some((s, s.pane.as_ref()?))) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such Rex pane; it may have closed").into_response();
+    };
+    if let Err(e) = crate::rex::focus(&app.rex_cli(), pane).await {
+        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response();
+    }
+    if s.finished_at > 0
+        && let Err(e) = app.mark_claude_seen(&s.id, s.finished_at)
+    {
+        tracing::warn!("marking Claude session seen: {e:#}");
+    }
     Redirect::to("/").into_response()
 }
 
@@ -1191,7 +1240,7 @@ async fn settings_save(State(app): S, Form(fields): Form<Vec<(String, String)>>)
     if clear {
         let _ = app.store.set_setting("github_token", "");
     }
-    app.rescan_claude();
+    app.rescan_claude().await;
     app.kick.notify_one();
     Redirect::to("/settings").into_response()
 }

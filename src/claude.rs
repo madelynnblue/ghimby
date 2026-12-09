@@ -1,4 +1,5 @@
-//! Claude desktop app sessions, read (never written) from the app's per-session JSON records.
+//! Claude sessions that may need you: the desktop app's, read (never written) from its per-session
+//! JSON records, and those running in Rex panes (see `crate::rex`).
 
 use std::path::Path;
 
@@ -7,7 +8,7 @@ use serde::Deserialize;
 /// One open session, as the inbox shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
-    /// The app's id, `local_<uuid>`.
+    /// The desktop app's `local_<uuid>`, or for Rex the Claude session id (else the pane's block id).
     pub id: String,
     pub title: String,
     pub cwd: String,
@@ -21,12 +22,20 @@ pub struct Session {
     pub detail: String,
     /// "owner/repo#N" of PRs the app linked to the session.
     pub prs: Vec<String>,
+    /// The Rex pane it runs in; None for a desktop app session.
+    pub pane: Option<Pane>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pane {
+    pub session: String,
+    pub block: String,
 }
 
 impl Session {
-    /// Opens the session in the desktop app.
-    pub fn link(&self) -> String {
-        format!("claude://claude.ai/epitaxy/{}", self.id)
+    /// Opens a desktop app session; Rex panes are focused through ghimby instead.
+    pub fn link(&self) -> Option<String> {
+        self.pane.is_none().then(|| format!("claude://claude.ai/epitaxy/{}", self.id))
     }
 
     /// A short project name: the repo a worktree belongs to, or the folder name.
@@ -134,6 +143,7 @@ fn sessions(records: Vec<Record>) -> Vec<Session> {
                 status: s.status_category,
                 detail,
                 prs: r.prs.iter().filter(|p| !p.repo.is_empty()).map(|p| crate::checkout::key(&p.repo, p.pr_number)).collect(),
+                pane: None,
             }
         })
         .collect();
@@ -194,6 +204,6 @@ mod tests {
         let s = &sessions(vec![r])[0];
         assert_eq!((s.detail.as_str(), s.status.as_str(), s.project()), ("do it", "blocked", "pebble"));
         assert_eq!(s.prs, ["o/r#31"]);
-        assert_eq!(s.link(), "claude://claude.ai/epitaxy/local_x");
+        assert_eq!(s.link().as_deref(), Some("claude://claude.ai/epitaxy/local_x"));
     }
 }
