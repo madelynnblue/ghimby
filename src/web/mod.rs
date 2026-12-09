@@ -236,14 +236,19 @@ fn claude_section(app: &App, now: i64) -> Markup {
             p.muted.small.bad { "Couldn't list Rex panes: " (error) }
         }
         @if !unseen.is_empty() {
-            table {
-                tr { th { "Session" } th { "Project" } th { "Status" } th { "Finished" } th { "" } }
+            table data-sort-key="ghimby-sort-claude" data-sort-default="finished" data-sort-desc="finished" {
+                tr {
+                    th data-sort="session" { "Session" } th data-sort="project" { "Project" } th data-sort="status" { "Status" }
+                    th data-sort="finished" { "Finished" } th { "" }
+                }
                 @for s in unseen {
                     tr {
-                        td { (claude_link(s, "", html! { (s.title) })) }
+                        td data-v=(s.title.to_lowercase()) { (claude_link(s, "", html! { (s.title) })) }
                         td.nowrap.muted title=(s.cwd) { (s.project()) }
-                        td { @if !s.status.is_empty() { span class=(tag_class(&s.status)) { (s.status.replace('_', " ")) } } (s.detail) }
-                        td.nowrap.muted { (ago(now - s.finished_at / 1000)) }
+                        td data-v=(format!("{} {}", s.status, s.detail).to_lowercase()) {
+                            @if !s.status.is_empty() { span class=(tag_class(&s.status)) { (s.status.replace('_', " ")) } } (s.detail)
+                        }
+                        td.nowrap.muted data-v=(s.finished_at) { (ago(now - s.finished_at / 1000)) }
                         td {
                             form method="post" action="/claude/dismiss" style="display:inline" {
                                 input type="hidden" name="id" value=(s.id);
@@ -698,14 +703,20 @@ const LIVE_JS: &str = r#"
 })();
 "#;
 
-/// Click a column title to sort every item table by it; click again to reverse. Remembered per browser.
-/// Cells sort by `data-v` when present, else their text; numbers compare numerically.
+/// Click a column title to sort a table by it; click again to reverse. Each table's sort is
+/// remembered per browser under its `data-sort-key`, and item tables share one. Cells sort by
+/// `data-v` when present, else their text; numbers compare numerically. Columns listed in
+/// `data-sort-desc` start newest first.
 const SORT_JS: &str = r#"
 (() => {
-  const KEY = "ghimby-sort";
-  let s = null;
-  try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
-  s = s || { col: "updated", dir: -1 };
+  const tables = () => document.querySelectorAll("table.items, table[data-sort-key]");
+  const key = t => t.dataset.sortKey || "ghimby-sort";
+  const desc = t => (t.dataset.sortDesc || "updated").split(" ");
+  const state = t => {
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(key(t))); } catch (e) {}
+    return s || { col: t.dataset.sortDefault || "updated", dir: -1 };
+  };
   const val = td => td.dataset.v ?? td.textContent.trim().toLowerCase();
   const cmp = (x, y) => {
     const nx = Number(x), ny = Number(y);
@@ -713,7 +724,8 @@ const SORT_JS: &str = r#"
     return x.localeCompare(y, undefined, { numeric: true });
   };
   function apply() {
-    document.querySelectorAll("table.items").forEach(t => {
+    tables().forEach(t => {
+      const s = state(t);
       const head = [...t.rows[0].cells];
       head.forEach(th => {
         th.classList.toggle("asc", th.dataset.sort === s.col && s.dir > 0);
@@ -727,12 +739,12 @@ const SORT_JS: &str = r#"
     });
   }
   document.addEventListener("click", e => {
-    const th = e.target.closest("table.items th[data-sort]");
-    if (!th) return;
-    const col = th.dataset.sort;
-    // Newest first is the useful start for dates; A–Z for everything else.
-    s = s.col === col ? { col, dir: -s.dir } : { col, dir: col === "updated" ? -1 : 1 };
-    try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) {}
+    const th = e.target.closest("th[data-sort]");
+    const t = th && th.closest("table.items, table[data-sort-key]");
+    if (!t) return;
+    const col = th.dataset.sort, s = state(t);
+    const next = s.col === col ? { col, dir: -s.dir } : { col, dir: desc(t).includes(col) ? -1 : 1 };
+    try { localStorage.setItem(key(t), JSON.stringify(next)); } catch (e) {}
     apply();
   });
   apply();
