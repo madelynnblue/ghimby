@@ -193,6 +193,12 @@ pub const SETTINGS: &[Setting] = &[
         multiline: false,
     },
     Setting {
+        key: "no_sleep",
+        default: "false",
+        help: "Keep the machine from idle-sleeping while a Claude session is working. The toggle next to the Claude heading sets this too.",
+        multiline: false,
+    },
+    Setting {
         key: "rex_path",
         default: "",
         help: "The rex command. Empty uses rex on PATH, else the copy inside the Rex app.",

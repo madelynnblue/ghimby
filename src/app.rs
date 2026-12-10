@@ -65,6 +65,8 @@ pub struct App {
     pub rex: RwLock<RexState>,
     /// Restarts the Rex watcher, as after a settings change.
     pub rex_kick: Notify,
+    /// Holds off idle sleep while sessions work and `no_sleep` is on.
+    pub awake: crate::awake::Awake,
 }
 
 /// Claude panes in Rex, as the watcher last saw them.
@@ -354,11 +356,17 @@ impl App {
                 tracing::warn!("pruning Claude dismissals: {e:#}");
             }
         }
+        let awake_changed = self.awake.set(self.no_sleep() && sessions.iter().any(|s| s.working));
         let mut cur = self.claude.write().unwrap();
-        if **cur != sessions {
+        if **cur != sessions || awake_changed {
             *cur = Arc::new(sessions);
             self.changes.bump();
         }
+    }
+
+    /// Keep the machine awake while sessions work.
+    pub fn no_sleep(&self) -> bool {
+        self.claude_active() && self.store.setting("no_sleep").is_ok_and(|v| v.trim() == "true")
     }
 
     /// Records what the Rex watcher last saw, or why it failed.
@@ -429,8 +437,8 @@ impl App {
         Ok(())
     }
 
-    /// Re-reads the desktop app's files every few seconds while an inbox tab is visible; Rex
-    /// panes arrive through `rex_loop` instead.
+    /// Re-reads the desktop app's files every few seconds while an inbox tab is visible or
+    /// `no_sleep` is on; Rex panes arrive through `rex_loop` instead.
     pub async fn claude_loop(self: Arc<Self>) {
         let mut viewers = self.viewers.subscribe();
         loop {
@@ -439,7 +447,8 @@ impl App {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 _ = viewers.changed() => {}
             }
-            while *viewers.borrow_and_update() == 0 {
+            // Keeping awake needs to notice the desktop app's turns ending even with no tab open.
+            while *viewers.borrow_and_update() == 0 && !self.no_sleep() {
                 if viewers.changed().await.is_err() {
                     return;
                 }

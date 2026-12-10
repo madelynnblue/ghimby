@@ -46,6 +46,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/checkouts/remove", post(remove_checkout))
         .route("/claude/dismiss", post(dismiss_claude))
         .route("/claude/focus", post(focus_claude))
+        .route("/claude/no-sleep", post(no_sleep))
         .route("/pr/{owner}/{repo}/{number}", get(pr::show))
         .route("/pr/{owner}/{repo}/{number}/refresh", post(pr::refresh))
         .route("/pr/{owner}/{repo}/{number}/approve", post(pr::approve))
@@ -241,6 +242,7 @@ fn claude_section(app: &App, now: i64) -> Markup {
     html! {
         h2 title="Claude sessions that are waiting on you or whose last turn ended after you last opened them" {
             "Claude " span.muted { "(" (unseen.len()) " of " (all.len()) " open)" }
+            " " (no_sleep_toggle(app, &all))
         }
         @if !error.is_empty() {
             p.muted.small.bad { "Couldn't list Rex panes: " (error) }
@@ -269,6 +271,33 @@ fn claude_section(app: &App, now: i64) -> Markup {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Turns `no_sleep` on or off, saying whether it's holding the machine awake now.
+fn no_sleep_toggle(app: &App, all: &[Session]) -> Markup {
+    let on = app.no_sleep();
+    let working = all.iter().filter(|s| s.working).count();
+    let error = app.awake.error();
+    let note = if !on {
+        String::new()
+    } else if !error.is_empty() {
+        format!("couldn't keep awake: {error}")
+    } else if app.awake.held() {
+        format!("keeping awake: {working} working")
+    } else {
+        "nothing working".into()
+    };
+    html! {
+        form.inline method="post" action="/claude/no-sleep" {
+            input type="hidden" name="on" value=(if on { "false" } else { "true" });
+            button class=(if on { "tag good" } else { "tag" }) title="Keep the machine from idle-sleeping while a Claude session is working." {
+                "No sleep: " (if on { "on" } else { "off" })
+            }
+        }
+        @if !note.is_empty() {
+            " " span class=(if error.is_empty() { "muted small" } else { "small bad" }) { (note) }
         }
     }
 }
@@ -1275,6 +1304,19 @@ async fn focus_claude(State(app): S, Form(f): Form<FocusForm>) -> Response {
     {
         tracing::warn!("marking Claude session seen: {e:#}");
     }
+    Redirect::to("/").into_response()
+}
+
+#[derive(Deserialize)]
+struct NoSleepForm {
+    on: bool,
+}
+
+async fn no_sleep(State(app): S, Form(f): Form<NoSleepForm>) -> Response {
+    if let Err(e) = app.store.set_setting("no_sleep", if f.on { "true" } else { "false" }) {
+        return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    app.refresh_claude();
     Redirect::to("/").into_response()
 }
 

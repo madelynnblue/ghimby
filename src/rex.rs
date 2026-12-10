@@ -365,6 +365,7 @@ fn session_from(pane: Pane, s: Status, title: String, resumes: Vec<Resume>) -> S
         cwd: resume.map(|r| r.cwd.clone()).unwrap_or_default(),
         finished_at,
         unseen: finished_at > 0,
+        working: s.state == "working",
         status: s.state,
         detail,
         prs: vec![],

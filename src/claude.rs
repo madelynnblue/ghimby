@@ -24,6 +24,8 @@ pub struct Session {
     pub prs: Vec<String>,
     /// The Rex pane it runs in; None for a desktop app session.
     pub pane: Option<Pane>,
+    /// A turn is running.
+    pub working: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +146,7 @@ fn sessions(records: Vec<Record>) -> Vec<Session> {
                 detail,
                 prs: r.prs.iter().filter(|p| !p.repo.is_empty()).map(|p| crate::checkout::key(&p.repo, p.pr_number)).collect(),
                 pane: None,
+                working: finished_at == 0 && r.latest_user_frame_at > 0,
             }
         })
         .collect();

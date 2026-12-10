@@ -307,6 +307,11 @@ so unparseable records are skipped. Titles link to `claude://claude.ai/epitaxy/<
   error above the section and keeps dismissals.
 - A working session's progress message isn't kept, and Claude's spinner glyph is stripped from
   titles, so a busy session doesn't redraw the inbox on every step.
+- **No sleep**, a toggle beside the heading (the `no_sleep` setting), keeps the machine from
+  idle-sleeping while any session is mid-turn: a Rex pane in `working`, or a desktop session whose
+  latest message has no turn end yet. ghimby holds `caffeinate -i -w <its pid>` (`systemd-inhibit`
+  on Linux) only while one works, so the inhibitor dies with ghimby. While it's on, desktop
+  records are re-read even with no tab open, so a finished turn still releases it.
 
 ## Not in v1
 

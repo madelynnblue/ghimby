@@ -1,4 +1,5 @@
 mod app;
+mod awake;
 mod changes;
 mod claude;
 mod checkout;
@@ -56,6 +57,7 @@ async fn main() -> Result<()> {
         claude: Default::default(),
         rex: Default::default(),
         rex_kick: Default::default(),
+        awake: Default::default(),
     });
     app.rebuild_items()?;
     tokio::spawn(app.clone().sync_loop());
