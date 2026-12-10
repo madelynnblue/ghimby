@@ -366,7 +366,7 @@ impl App {
 
     /// Keep the machine awake while sessions work.
     pub fn no_sleep(&self) -> bool {
-        self.claude_active() && self.store.setting("no_sleep").is_ok_and(|v| v.trim() == "true")
+        crate::awake::SUPPORTED && self.claude_active() && self.store.setting("no_sleep").is_ok_and(|v| v.trim() == "true")
     }
 
     /// Records what the Rex watcher last saw, or why it failed.

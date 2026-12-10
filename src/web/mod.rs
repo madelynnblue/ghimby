@@ -277,6 +277,9 @@ fn claude_section(app: &App, now: i64) -> Markup {
 
 /// Turns `no_sleep` on or off, saying whether it's holding the machine awake now.
 fn no_sleep_toggle(app: &App, all: &[Session]) -> Markup {
+    if !crate::awake::SUPPORTED {
+        return html! {};
+    }
     let on = app.no_sleep();
     let working = all.iter().filter(|s| s.working).count();
     let error = app.awake.error();

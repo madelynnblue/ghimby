@@ -195,7 +195,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "no_sleep",
         default: "false",
-        help: "Keep the machine from idle-sleeping while a Claude session is working. The toggle next to the Claude heading sets this too.",
+        help: "Keep the machine from idle-sleeping while a Claude session is working (macOS and Linux; ignored elsewhere). The toggle next to the Claude heading sets this too.",
         multiline: false,
     },
     Setting {

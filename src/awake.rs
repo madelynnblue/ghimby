@@ -68,6 +68,9 @@ impl Drop for Awake {
     }
 }
 
+/// This OS has an inhibitor ghimby knows how to run; elsewhere the toggle is hidden.
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 /// The inhibitor also exits with ghimby, so a crash can't leave the machine awake.
 fn spawn() -> anyhow::Result<Child> {
     let pid = std::process::id().to_string();
@@ -75,10 +78,13 @@ fn spawn() -> anyhow::Result<Child> {
         let mut c = Command::new("/usr/bin/caffeinate");
         c.args(["-i", "-w", &pid]);
         c
-    } else {
+    } else if cfg!(target_os = "linux") {
         let mut c = Command::new("systemd-inhibit");
-        c.args(["--what=idle:sleep", "--who=ghimby", "--why=Claude sessions are working", "tail", "-f", "/dev/null", "--pid", &pid]);
+        let tail_pid = format!("--pid={pid}");
+        c.args(["--what=idle:sleep", "--who=ghimby", "--why=Claude sessions are working", "tail", &tail_pid, "-f", "/dev/null"]);
         c
+    } else {
+        anyhow::bail!("not supported on this OS");
     };
     Ok(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?)
 }
