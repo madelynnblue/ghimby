@@ -237,35 +237,45 @@ fn claude_section(app: &App, now: i64) -> Markup {
         return html! {};
     }
     let all = app.claude_sessions();
-    let unseen: Vec<&Session> = all.iter().filter(|s| s.unseen).collect();
+    let unseen = all.iter().filter(|s| s.unseen).count();
+    let working = all.iter().filter(|s| s.working).count();
+    let mut rows: Vec<&Session> = all.iter().filter(|s| s.unseen || s.working).collect();
+    rows.sort_by_key(|s| !s.working);
     let error = app.claude_error();
     html! {
-        h2 title="Claude sessions that are waiting on you or whose last turn ended after you last opened them" {
-            "Claude " span.muted { "(" (unseen.len()) " of " (all.len()) " open)" }
+        h2 title="Claude sessions that are working, waiting on you, or whose last turn ended after you last opened them" {
+            "Claude " span.muted { "(" (unseen) " waiting, " (working) " working, " (all.len()) " open)" }
             " " (no_sleep_toggle(app, &all))
         }
         @if !error.is_empty() {
             p.muted.small.bad { "Couldn't list Rex panes: " (error) }
         }
-        @if !unseen.is_empty() {
+        @if !rows.is_empty() {
             table data-sort-key="ghimby-sort-claude" data-sort-default="finished" data-sort-desc="finished" {
                 tr {
                     th data-sort="session" { "Session" } th data-sort="project" { "Project" } th data-sort="status" { "Status" }
                     th data-sort="finished" { "Finished" } th { "" }
                 }
-                @for s in unseen {
+                @for s in rows {
                     tr {
                         td data-v=(s.title.to_lowercase()) { (claude_link(s, "", html! { (s.title) })) }
                         td.nowrap.muted title=(s.cwd) { (s.project()) }
                         td data-v=(format!("{} {}", s.status, s.detail).to_lowercase()) {
                             @if !s.status.is_empty() { span class=(tag_class(&s.status)) { (s.status.replace('_', " ")) } } (s.detail)
                         }
-                        td.nowrap.muted data-v=(s.finished_at) { (ago(now - s.finished_at / 1000)) }
+                        @if s.working {
+                            // Sorts as finishing after everything else.
+                            td.nowrap.muted data-v=(i64::MAX) { "" }
+                        } @else {
+                            td.nowrap.muted data-v=(s.finished_at) { (ago(now - s.finished_at / 1000)) }
+                        }
                         td {
-                            form method="post" action="/claude/dismiss" style="display:inline" {
-                                input type="hidden" name="id" value=(s.id);
-                                input type="hidden" name="finished_at" value=(s.finished_at);
-                                button title="Hide until this session finishes another turn or needs you again." { "Dismiss" }
+                            @if !s.working {
+                                form method="post" action="/claude/dismiss" style="display:inline" {
+                                    input type="hidden" name="id" value=(s.id);
+                                    input type="hidden" name="finished_at" value=(s.finished_at);
+                                    button title="Hide until this session finishes another turn or needs you again." { "Dismiss" }
+                                }
                             }
                         }
                     }

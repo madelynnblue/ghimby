@@ -296,7 +296,8 @@ so unparseable records are skipped. Titles link to `claude://claude.ai/epitaxy/<
 
 **Both sources:**
 
-- **Claude section**, above Shown: sessions waiting on you, with their status and detail.
+- **Claude section**, above Shown: sessions waiting on you, with their status and detail. Sessions
+  mid-turn are listed first as `working`, with no Dismiss button.
 - **PR rows** get a "Claude" pill for each open session linked to the PR: one the desktop app linked
   by PR number, or one running inside that PR's ghimby checkout. A dot marks an unseen one.
 - **Dismiss** on a row hides it until the session finishes another turn or needs you again. ghimby
