@@ -220,6 +220,8 @@ On click:
    `branch.worktree-pr-<N>.remote = origin`. The PR extension reads these to link the branch to the PR.
 6. Run the `editor_cmd` setting (default `code {path}`, `cursor {path}` also works). Empty uses the
    system opener (`open` on macOS, `xdg-open` on Linux).
+7. If set, run `editor_after_cmd` (`{path}` filled), e.g. a script that moves the new window
+   with a window manager. Its failure shows like the editor's.
 
 Using git rather than a jj workspace is deliberate: the PR extension expects git. jj sees the local
 `worktree-pr-<N>` branch as a bookmark, which keeps the PR commits from being abandoned by later

@@ -157,6 +157,12 @@ pub const SETTINGS: &[Setting] = &[
         multiline: false,
     },
     Setting {
+        key: "editor_after_cmd",
+        default: "",
+        help: "Command run after editor_cmd succeeds, through your shell, e.g. to move the new window; {path} is the folder. Empty runs nothing.",
+        multiline: false,
+    },
+    Setting {
         key: "repo_roots",
         default: "~/code\n~/code/github.com/*",
         help: "Folders whose direct subfolders are scanned for clones, one per line. A * component matches every subfolder.",

@@ -393,9 +393,10 @@ async fn local_work(path: &Path, recorded: Option<&str>) -> Result<Option<String
     }
 }
 
+/// Runs `editor_cmd`, then `editor_after_cmd` if set.
 async fn open_editor(store: &Store, path: &Path) -> Result<()> {
-    let cmd = store.setting("editor_cmd")?;
     let quoted = shell_quote(&path.to_string_lossy());
+    let cmd = store.setting("editor_cmd")?;
     let cmd = if cmd.trim().is_empty() {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         format!("{opener} {quoted}")
@@ -404,14 +405,23 @@ async fn open_editor(store: &Store, path: &Path) -> Result<()> {
     } else {
         format!("{cmd} {quoted}")
     };
+    run_shell("editor", &cmd).await?;
+    let after = store.setting("editor_after_cmd").unwrap_or_default();
+    if !after.trim().is_empty() {
+        run_shell("after-open", &after.replace("{path}", &quoted)).await?;
+    }
+    Ok(())
+}
+
+async fn run_shell(what: &str, cmd: &str) -> Result<()> {
     let out = tokio::time::timeout(
         Duration::from_secs(30),
-        tokio::process::Command::new("sh").arg("-c").arg(&cmd).output(),
+        tokio::process::Command::new("sh").arg("-c").arg(cmd).output(),
     )
     .await
-    .map_err(|_| anyhow!("editor command {cmd:?} took over 30s"))??;
+    .map_err(|_| anyhow!("{what} command {cmd:?} took over 30s"))??;
     if !out.status.success() {
-        bail!("editor command {cmd:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("{what} command {cmd:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(())
 }
